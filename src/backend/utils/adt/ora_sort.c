@@ -291,21 +291,37 @@ has_sort_key(Node *expr)
  * Make the call that computes the key of a string, or return NULL if the
  * extension doesn't have the function yet.  All users of this must get the same
  * expression, because it's compared with that of an index.
+ *
+ * Blanks at the end of CHAR don't count, so these types have functions of their
+ * own.
  */
 Node *
 ora_sort_key_expr(Node *arg, OraSort sort)
 {
-	Oid			argtypes[2] = {TEXTOID, INT4OID};
+	Oid			argtypes[2] = {InvalidOid, INT4OID};
 	Oid			funcid;
 	Oid			collation = exprCollation(arg);
 	Node	   *str;
 
+	/* The argument of _nlssort_char() is a CHAR that is labeled as BPCHAR */
+	if (IsA(arg, RelabelType) && exprType(arg) == BPCHAROID)
+	{
+		Node	   *original = (Node *) ((RelabelType *) arg)->arg;
+		Oid			type = getBaseType(exprType(original));
+
+		if (type == ORACHARCHAROID || type == ORACHARBYTEOID)
+			arg = original;
+	}
+	argtypes[0] = getBaseType(exprType(arg));
+	if (argtypes[0] != ORACHARCHAROID && argtypes[0] != ORACHARBYTEOID &&
+		argtypes[0] != BPCHAROID)
+		argtypes[0] = TEXTOID;
 	funcid = LookupFuncName(list_make2(makeString("sys"), makeString("_ora_sort_key")),
 							2, argtypes, true);
 	if (!OidIsValid(funcid))
 		return NULL;
 
-	str = coerce_type(NULL, arg, exprType(arg), TEXTOID, -1,
+	str = coerce_type(NULL, arg, exprType(arg), argtypes[0], -1,
 					  COERCION_IMPLICIT, COERCE_IMPLICIT_CAST, -1);
 	if (str != arg)
 	{
@@ -341,7 +357,8 @@ ora_sort_index_expr_mutator(Node *node, void *context)
 		char	   *name = get_func_name(expr->funcid);
 		Oid			support = get_func_support(expr->funcid);
 
-		if (strcmp(name, "nlssort") == 0 && OidIsValid(support) &&
+		if ((strcmp(name, "nlssort") == 0 || strcmp(name, "_nlssort_char") == 0) &&
+			OidIsValid(support) &&
 			list_length(expr->args) == 2)
 		{
 			SupportRequestSimplify req;

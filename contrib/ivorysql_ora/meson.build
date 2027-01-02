@@ -145,6 +145,7 @@ tests += {
       'ora_raw_hex',
       'ora_conversion_functions',
       'nls_sort',
+      'nls_sort_char',
       'nls_sort_languages',
       'nls_sort_multilingual',
       'ora_character_datatype_functions',
