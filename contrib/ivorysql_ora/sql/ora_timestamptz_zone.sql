@@ -395,3 +395,17 @@ SELECT count(*) FROM tz_old o JOIN tz_old2 n ON n.id = o.id AND n.t = o.t;
 ALTER SESSION SET TIME_ZONE = 'UTC';
 DROP TABLE tz_old;
 DROP TABLE tz_old2;
+
+-- FROM_TZ doesn't depend on the session, so it can be used in columns and indexes
+CREATE TABLE tz_from (t TIMESTAMP, z TIMESTAMP WITH TIME ZONE GENERATED ALWAYS AS (FROM_TZ(t, 'Europe/Berlin')) STORED);
+CREATE INDEX ON tz_from (FROM_TZ(t, 'Asia/Tokyo'));
+INSERT INTO tz_from (t) VALUES (TIMESTAMP '2026-10-25 02:30:00');
+SET error_on_overlap_time = on;
+ALTER SESSION SET TIME_ZONE = 'America/New_York';
+INSERT INTO tz_from (t) VALUES (TIMESTAMP '2026-10-25 02:30:00');
+SELECT to_char(z, 'YYYY-MM-DD HH24:MI TZR TZH:TZM') AS z, count(*) FROM tz_from GROUP BY 1;
+RESET error_on_overlap_time;
+-- AT TIME ZONE takes a TIMESTAMP in the time zone of the session
+CREATE INDEX ON tz_from ((t AT TIME ZONE 'Asia/Tokyo'));
+ALTER SESSION SET TIME_ZONE = 'UTC';
+DROP TABLE tz_from;

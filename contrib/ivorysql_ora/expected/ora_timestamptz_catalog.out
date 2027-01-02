@@ -137,10 +137,11 @@ SELECT p.oid::regprocedure FROM pg_proc p
   ORDER BY p.oid::regprocedure::text COLLATE "C";
                             oid                            
 -----------------------------------------------------------
+ from_tz(timestamp,text)
  number_pl_oratimestamptz(number,timestamp with time zone)
  oratimestamptz_mi_number(timestamp with time zone,number)
  oratimestamptz_oradate(timestamp with time zone)
  oratimestamptz_oratimestamp(timestamp with time zone)
  oratimestamptz_pl_number(timestamp with time zone,number)
-(5 rows)
+(6 rows)
 
