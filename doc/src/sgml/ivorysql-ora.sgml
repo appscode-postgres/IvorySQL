@@ -33,7 +33,10 @@
    privilege on, and <literal>DBA_TABLES</literal> all objects.  The public
    synonyms <literal>DICTIONARY</literal>, <literal>DICT</literal>,
    <literal>DICT_COLUMNS</literal> and <literal>GLOBAL_NAME</literal> can be
-   hidden by a table of a user, as in Oracle.
+   hidden by a table of a user, as in Oracle.  A public synonym of your own with
+   one of these names, also one that you make with <literal>CREATE OR REPLACE
+   PUBLIC SYNONYM</literal>, stays the same with <application>pg_dump</application>
+   and with updates of the extension.
   </para>
 
   <table id="ivorysql-ora-dictionary-table">

@@ -558,6 +558,14 @@ RestoreArchive(Archive *AHX)
 					continue;
 			}
 
+			/*
+			 * A public synonym is replaced.  It can be one of an extension, which
+			 * can't be dropped.
+			 */
+			if (strcmp(te->desc, "PUBLIC SYNONYM") == 0 && te->defn &&
+				strncmp(te->defn, "CREATE OR REPLACE ", 18) == 0)
+				continue;
+
 			/* Otherwise, drop anything that's selected and has a dropStmt */
 			if (((te->reqs & (REQ_SCHEMA | REQ_DATA)) != 0) && te->dropStmt)
 			{

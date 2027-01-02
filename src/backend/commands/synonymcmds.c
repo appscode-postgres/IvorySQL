@@ -21,8 +21,10 @@
 #include "catalog/namespace.h"
 #include "catalog/objectaccess.h"
 #include "catalog/pg_authid.h"
+#include "catalog/pg_extension.h"
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_synonym.h"
+#include "commands/extension.h"
 #include "commands/synonymcmds.h"
 #include "miscadmin.h"
 #include "utils/acl.h"
@@ -125,6 +127,17 @@ CreateSynonym(CreateSynonymStmt *stmt)
 		ReleaseSysCache(oldtup);
 
 		ObjectAddressSet(myself, SynonymRelationId, synonymOid);
+
+		/*
+		 * Unless a script of the extension does this, a synonym that came
+		 * with an extension belongs to the user from now on.  A dump doesn't
+		 * have the objects of extensions, so the new target would be missing
+		 * there.
+		 */
+		if (!creating_extension)
+			deleteDependencyRecordsForClass(SynonymRelationId, synonymOid,
+											ExtensionRelationId,
+											DEPENDENCY_EXTENSION);
 		recordDependencyOnCurrentExtension(&myself, true);
 		InvokeObjectPostAlterHook(SynonymRelationId, synonymOid, 0);
 	}

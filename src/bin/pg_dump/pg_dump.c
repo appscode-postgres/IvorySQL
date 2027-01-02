@@ -15078,7 +15078,13 @@ dumpSynonym(Archive *fout, const SynonymInfo *syninfo)
 	q = createPQExpBuffer();
 	delq = createPQExpBuffer();
 
-	appendPQExpBuffer(q, "CREATE %s %s FOR ", type, qname);
+	/*
+	 * The new database can already have a public synonym of this name from an
+	 * extension, as ivorysql_ora makes some.  The one of the dump replaces it.
+	 */
+	appendPQExpBuffer(q, "CREATE %s%s %s FOR ",
+					  syninfo->dobj.namespace ? "" : "OR REPLACE ",
+					  type, qname);
 	appendPQExpBuffer(q, "%s;\n",
 					  fmtQualifiedId(syninfo->objschema, syninfo->objname));
 	appendPQExpBuffer(delq, "DROP %s %s;\n", type, qname);
