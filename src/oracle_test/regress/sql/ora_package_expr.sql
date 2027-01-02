@@ -110,6 +110,17 @@ SELECT * FROM counted ORDER BY a;
 
 DROP TABLE t_stored, t_like, t_like2, p_det, counted;
 
+-- a BOOLEAN function as a condition
+SELECT a FROM t WHERE pe.bool(a) AND a < 4 ORDER BY a;
+SELECT COUNT(*) FROM t WHERE NOT pe.bool(a);
+UPDATE t SET a = a WHERE pe.bool(a) AND a < 3;
+CREATE INDEX t_not_null ON t (a) WHERE a IS NOT NULL;
+SELECT a FROM t WHERE pe.bool(a) AND a < 4 ORDER BY a;
+SELECT t.a, s.a FROM s LEFT JOIN t ON pe.bool(t.a) AND t.a = s.a + 1 ORDER BY 1;
+WITH FUNCTION w(n number) RETURN boolean IS BEGIN RETURN n = 2; END;
+SELECT a FROM t WHERE w(a);
+/
+
 -- A package function is called with NULL, too, and its result can be a value.
 SELECT s.a, d.x FROM s LEFT JOIN (SELECT a, pe.det(a) + 1 AS x FROM t WHERE a = 1) d
   ON d.a = s.a ORDER BY 1;
