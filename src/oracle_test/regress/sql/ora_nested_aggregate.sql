@@ -54,6 +54,58 @@ CREATE TABLE na_t AS SELECT MAX(SUM(pay)) AS m, COUNT(*) AS n, MAX(LENGTH(dept))
 SELECT t.*, pg_typeof(n) AS tn, pg_typeof(l) AS tl FROM na_t t;
 DROP TABLE na_t;
 EXPLAIN (COSTS OFF, VERBOSE) SELECT MAX(SUM(pay)), COUNT(*) FROM na_emp WHERE job = 'x' GROUP BY dept;
+-- WITH of queries further out
+WITH w AS (SELECT * FROM na_emp WHERE pay > 5), o AS (SELECT 'a' AS dept, 1000 AS n FROM dual UNION ALL SELECT 'b', 2000 FROM dual)
+  SELECT o.dept, (SELECT x.m FROM (SELECT MAX(SUM(w.pay) + o.n + (SELECT MIN(n) FROM o)) AS m FROM w
+      WHERE w.dept >= o.dept AND w.id IN (SELECT id FROM w w2 WHERE w2.dept >= o.dept) GROUP BY w.dept) x) AS m FROM o ORDER BY 1;
+WITH w AS (SELECT * FROM na_emp WHERE pay > 5)
+  SELECT dept FROM na_emp e WHERE EXISTS (WITH v AS (SELECT * FROM w WHERE w.dept = e.dept)
+    SELECT MAX(COUNT(*)) FROM v, w WHERE v.id = w.id GROUP BY w.job HAVING COUNT(*) < (SELECT COUNT(*) FROM w)
+    INTERSECT SELECT 1 FROM v) GROUP BY dept ORDER BY dept;
+WITH RECURSIVE r(id, l) AS (SELECT id, 1 FROM na_emp WHERE mgr IS NULL UNION ALL SELECT e.id, r.l + 1 FROM na_emp e JOIN r ON e.mgr = r.id)
+  SELECT MAX(COUNT(*)) AS m, (SELECT MAX(SUM(r.id) + (SELECT MAX(l) FROM r)) FROM r GROUP BY l) AS s FROM r GROUP BY l;
+WITH r(id, l) AS (SELECT id, 1 FROM na_emp WHERE mgr IS NULL UNION ALL SELECT e.id, r.l + 1 FROM na_emp e JOIN r ON e.mgr = r.id)
+  SELECT d.dept, (SELECT MAX(COUNT(*) + LENGTH(d.dept)) FROM r JOIN na_emp e ON e.id = r.id WHERE e.dept >= d.dept GROUP BY r.l) AS m
+  FROM (SELECT DISTINCT dept FROM na_emp) d ORDER BY 1;
+-- rights
+CREATE ROLE regress_na_owner;
+CREATE ROLE regress_na_user;
+CREATE SCHEMA na_priv AUTHORIZATION regress_na_owner;
+GRANT USAGE ON SCHEMA na_priv TO regress_na_user;
+SET ROLE regress_na_owner;
+CREATE TABLE na_priv.t (dept VARCHAR2(10), pay NUMBER, secret NUMBER);
+INSERT INTO na_priv.t VALUES ('a', 1, 100);
+INSERT INTO na_priv.t VALUES ('a', 2, 100);
+INSERT INTO na_priv.t VALUES ('b', 9, 100);
+CREATE VIEW na_priv.v AS SELECT MAX(SUM(secret)) AS m, COUNT(*) AS n FROM na_priv.t GROUP BY dept;
+CREATE VIEW na_priv.v_inv WITH (security_invoker = true) AS SELECT MAX(SUM(secret)) AS m FROM na_priv.t GROUP BY dept;
+GRANT SELECT (dept, pay) ON na_priv.t TO regress_na_user;
+GRANT SELECT ON na_priv.v, na_priv.v_inv TO regress_na_user;
+SET ROLE regress_na_user;
+SELECT MAX(SUM(pay)), COUNT(*) FROM na_priv.t GROUP BY dept;
+SELECT MAX(SUM(secret)) FROM na_priv.t GROUP BY dept;
+SELECT MAX(SUM(pay)) FROM na_priv.t GROUP BY secret;
+SELECT MAX(SUM(pay)) FROM na_priv.t WHERE secret > 1 GROUP BY dept;
+SELECT MAX(SUM(pay)) FROM na_priv.t GROUP BY dept HAVING SUM(secret) > 1;
+SELECT MAX(SUM(pay)) FROM na_priv.t GROUP BY dept ORDER BY MAX(SUM(secret));
+SELECT * FROM na_priv.v;
+SELECT * FROM na_priv.v_inv;
+RESET ROLE;
+ALTER TABLE na_priv.t ENABLE ROW LEVEL SECURITY;
+CREATE POLICY p ON na_priv.t FOR SELECT TO regress_na_user USING (dept = 'a');
+SET ROLE regress_na_user;
+SELECT MAX(SUM(pay)), COUNT(*) FROM na_priv.t GROUP BY dept;
+SELECT * FROM na_priv.v;
+RESET ROLE;
+DROP VIEW na_priv.v, na_priv.v_inv;
+DROP TABLE na_priv.t;
+DROP SCHEMA na_priv;
+DROP ROLE regress_na_owner;
+DROP ROLE regress_na_user;
+-- each volatile function is called for itself
+CREATE SEQUENCE na_s;
+SELECT MAX(SUM(nextval('na_s'))) = MAX(SUM(nextval('na_s'))) AS same, MAX(SUM(pay)) = MAX(SUM(pay)) AS same2 FROM na_emp GROUP BY dept;
+DROP SEQUENCE na_s;
 -- a view shows the query that it stands for
 CREATE VIEW na_v AS SELECT MAX(SUM(pay)) AS m, COUNT(*) AS n FROM na_emp GROUP BY dept;
 SELECT pg_get_viewdef('na_v'::regclass);
