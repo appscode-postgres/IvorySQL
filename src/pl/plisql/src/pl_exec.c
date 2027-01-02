@@ -17246,6 +17246,31 @@ plisql_destroy_econtext(PLiSQL_execstate * estate)
 }
 
 /*
+ * plisql_drop_private_econtexts --- an anonymous block has failed, and frees its
+ * own EState.  Code in it can have begun subtransactions that are still there, so
+ * this is not only about the contexts of the current one.
+ */
+void
+plisql_drop_private_econtexts(EState *simple_eval_estate)
+{
+	SimpleEcontextStackEntry **link = &simple_econtext_stack;
+
+	while (*link != NULL)
+	{
+		SimpleEcontextStackEntry *entry = *link;
+
+		if (entry->stack_econtext->ecxt_estate == simple_eval_estate)
+		{
+			*link = entry->next;
+			FreeExprContext(entry->stack_econtext, false);
+			pfree(entry);
+		}
+		else
+			link = &entry->next;
+	}
+}
+
+/*
  * plisql_drop_econtexts --- after an error, free those of routines that were
  * called from here.  The end of the subtransaction does that as well, but there
  * can be some from a subtransaction that goes on.

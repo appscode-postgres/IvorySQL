@@ -1172,23 +1172,6 @@ plisql_inline_handler(PG_FUNCTION_ARGS)
 	{
 		plisql_running_blocks--;
 		plisql_leave_routine(&save_routine_state, true);
-		if (codeblock->do_from_call && oldcontext != ErrorContext)
-		{
-			ErrorData  *edata;
-
-			/* Save error info */
-			MemoryContextSwitchTo(oldcontext);
-			edata = CopyErrorData();
-			FlushErrorState();
-			
-			/* For CALL statements expect only primary error message */
-			if (edata->message)
-				elog(ERROR, "%s", edata->message);
-			else
-				ThrowErrorData(edata);
-			FreeErrorData(edata);
-		}
-
 		/*
 		 * We need to clean up what would otherwise be long-lived resources
 		 * accumulated by the failed DO block, principally cached plans for
@@ -1201,11 +1184,14 @@ plisql_inline_handler(PG_FUNCTION_ARGS)
 		 * invoking the subxact callback.  (It will be called again later if
 		 * some outer control level does a subtransaction abort, but no harm
 		 * is done.)  We cheat a bit knowing that plisql_subxact_cb does not
-		 * pay attention to its parentSubid argument.
+		 * pay attention to its parentSubid argument.  That doesn't find those
+		 * of an outer subtransaction, which are there if the block has set a
+		 * savepoint.
 		 */
 		plisql_subxact_cb(SUBXACT_EVENT_ABORT_SUB,
 						  GetCurrentSubTransactionId(),
 						  0, NULL);
+		plisql_drop_private_econtexts(simple_eval_estate);
 
 		/* Clean up the private EState and resowner */
 		FreeExecutorState(simple_eval_estate);
@@ -1218,6 +1204,28 @@ plisql_inline_handler(PG_FUNCTION_ARGS)
 
 		/* ... so we can free subsidiary storage */
 		plisql_free_function_memory(func, 0, 0);
+
+		/* For CALL statements, the client expects only the primary message */
+		if (codeblock->do_from_call && oldcontext != ErrorContext)
+		{
+			ErrorData  *edata;
+
+			MemoryContextSwitchTo(oldcontext);
+			edata = CopyErrorData();
+			FlushErrorState();
+			if (edata->message)
+			{
+				edata->detail = NULL;
+				edata->detail_log = NULL;
+				edata->hint = NULL;
+				edata->context = NULL;
+				edata->backtrace = NULL;
+				edata->internalquery = NULL;
+				edata->cursorpos = 0;
+				edata->internalpos = 0;
+			}
+			ThrowErrorData(edata);
+		}
 
 		/* And propagate the error */
 		PG_RE_THROW();
