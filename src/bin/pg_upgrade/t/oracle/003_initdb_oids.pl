@@ -75,7 +75,12 @@ is( $old->safe_psql(
 		q{SELECT string_agg(oid || ' ' || typname, ', ' ORDER BY oid) FROM pg_type
 		    WHERE oid BETWEEN 500999900 AND 500999999}),
 	'500999900 object_ref, 500999901 _object_ref, 500999902 xmltype, 500999903 _xmltype, '
-	  . '500999904 ora_name_list_t, 500999905 _ora_name_list_t',
+	  . '500999904 ora_name_list_t, 500999905 _ora_name_list_t, '
+	  . '500999906 odcivarchar2list, 500999907 _odcivarchar2list, '
+	  . '500999908 odcinumberlist, 500999909 _odcinumberlist, '
+	  . '500999910 odcidatelist, 500999911 _odcidatelist, '
+	  . '500999912 odcirawlist, 500999913 _odcirawlist, '
+	  . '500999914 dbmsoutput_linesarray, 500999915 _dbmsoutput_linesarray',
 	'types with fixed OIDs');
 is( $old->safe_psql(
 		'template1',

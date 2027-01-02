@@ -71,6 +71,7 @@ clean: cleansql
 ivorysql_ora--1.1--1.2.sql: src/datatype/datatype--1.1--1.2.sql \
 	src/builtin_functions/builtin_functions--1.1--1.2.sql \
 	src/builtin_functions/system_events--1.1--1.2.sql \
+	src/datatype/collection_types--1.1--1.2.sql \
 	src/sysview/sysview--1.1--1.2.sql \
 	src/sysview/dictionary--1.1--1.2.sql \
 	src/builtin_packages/dbms_output/dbms_output--1.1--1.2.sql \
