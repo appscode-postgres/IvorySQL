@@ -170,10 +170,133 @@ END;
 NOTICE:  names_t
 DROP SYNONYM ora_name_list_t;
 DROP TYPE names_t;
+-- The types for programs
+SELECT typname, typcolllimit, format_type(e.typelem, t.typtypmod) AS element
+FROM pg_type t JOIN (SELECT oid AS arr, typelem FROM pg_type) e ON e.arr = t.typbasetype
+WHERE typnamespace = 'sys'::regnamespace AND typcollkind = 'v' ORDER BY typname;
+        typname        | typcolllimit |     element     
+-----------------------+--------------+-----------------
+ dbmsoutput_linesarray |   2147483647 | varchar2(32767)
+ odcidatelist          |        32767 | date
+ odcinumberlist        |        32767 | number
+ odcirawlist           |        32767 | raw(2000)
+ odcivarchar2list      |        32767 | varchar2(4000)
+(5 rows)
+
+SELECT column_value FROM TABLE(odcivarchar2list('b', 'a')) ORDER BY 1;
+ column_value 
+--------------
+ a
+ b
+(2 rows)
+
+SELECT SUM(column_value) AS total FROM TABLE(SYS.ODCINUMBERLIST(1, 2.5, NULL));
+ total 
+-------
+ 3.5
+(1 row)
+
+SELECT TO_CHAR(column_value, 'YYYY-MM-DD') AS day FROM TABLE(odcidatelist(DATE '2026-01-02'));
+    day     
+------------
+ 2026-01-02
+(1 row)
+
+SELECT RAWTOHEX(column_value) AS hex FROM TABLE(odcirawlist(HEXTORAW('BEEF')));
+ hex  
+------
+ BEEF
+(1 row)
+
+SELECT COUNT(*) AS n FROM dual WHERE 2 IN (SELECT column_value FROM TABLE(odcinumberlist(1, 2)));
+ n 
+---
+ 1
+(1 row)
+
+CREATE TABLE more_lists (id number, v odcivarchar2list, n sys.odcinumberlist, d odcidatelist, r odcirawlist,
+	l dbmsoutput_linesarray);
+INSERT INTO more_lists VALUES (1, odcivarchar2list('x', NULL), odcinumberlist(), NULL, odcirawlist('FF'),
+	dbmsoutput_linesarray('y'));
+SELECT * FROM more_lists;
+ id |    v     | n  | d |     r     |  l  
+----+----------+----+---+-----------+-----
+ 1  | {x,NULL} | {} |   | {"\\xff"} | {y}
+(1 row)
+
+-- limits of the elements and of their number
+INSERT INTO more_lists (id, v) VALUES (2, odcivarchar2list(RPAD('x', 4000, 'x')));
+INSERT INTO more_lists (id, v) VALUES (3, odcivarchar2list(RPAD('x', 4000, 'x') || 'y'));
+ERROR:  value too long for type varchar2(4000 byte)
+DECLARE
+  l odcinumberlist := odcinumberlist();
+BEGIN
+  l.EXTEND(32767);
+  RAISE NOTICE '% of %', l.COUNT, l.LIMIT;
+  l.EXTEND;
+END;
+/
+NOTICE:  32767 of 32767
+ERROR:  VARRAY limit exceeded: declared 32767, EXTEND would reach 32768
+CONTEXT:  PL/iSQL function inline_code_block line 6 at collection method
+-- as the type of parameters and with BULK COLLECT
+CREATE FUNCTION total(l odcinumberlist) RETURN number IS
+  t number := 0;
+BEGIN
+  FOR i IN 1 .. l.COUNT LOOP t := t + l(i); END LOOP;
+  RETURN t;
+END;
+/
+SELECT total(odcinumberlist(1, 2, 3)) AS total FROM dual;
+ total 
+-------
+ 6
+(1 row)
+
+DECLARE
+  names odcivarchar2list;
+BEGIN
+  SELECT 'n' || LEVEL BULK COLLECT INTO names FROM dual CONNECT BY LEVEL <= 3;
+  RAISE NOTICE '% %', names.COUNT, names(3);
+END;
+/
+NOTICE:  3 n3
+-- GET_LINES
+DECLARE
+  lines dbmsoutput_linesarray;
+  numlines INTEGER := 2;
+BEGIN
+  DBMS_OUTPUT.ENABLE;
+  DBMS_OUTPUT.PUT_LINE('one');
+  DBMS_OUTPUT.PUT_LINE('');
+  DBMS_OUTPUT.PUT_LINE('three');
+  DBMS_OUTPUT.GET_LINES(lines, numlines);
+  RAISE NOTICE '% lines: % %', numlines, lines(1), lines(2);
+  numlines := 10;
+  DBMS_OUTPUT.GET_LINES(lines, numlines);
+  RAISE NOTICE '% line: %', numlines, lines(1);
+  numlines := 10;
+  DBMS_OUTPUT.GET_LINES(lines, numlines);
+  RAISE NOTICE '% lines: %', numlines, lines.COUNT;
+END;
+/
+NOTICE:  2 lines: one <NULL>
+NOTICE:  1 line: three
+NOTICE:  0 lines: 0
+CREATE TYPE dbmsoutput_linesarray AS TABLE OF number;
+SELECT dbmsoutput_linesarray(1.5) AS own, sys.dbmsoutput_linesarray('x') AS in_sys FROM dual;
+  own  | in_sys 
+-------+--------
+ {1.5} | {x}
+(1 row)
+
+DROP TYPE dbmsoutput_linesarray;
 RESET ROLE;
 DROP SCHEMA regress_lists CASCADE;
-NOTICE:  drop cascades to 3 other objects
+NOTICE:  drop cascades to 5 other objects
 DETAIL:  drop cascades to table lists
 drop cascades to view list_view
 drop cascades to function first_name(sys.ora_name_list_t)
+drop cascades to table more_lists
+drop cascades to function total(sys.odcinumberlist)
 DROP USER regress_list_user;

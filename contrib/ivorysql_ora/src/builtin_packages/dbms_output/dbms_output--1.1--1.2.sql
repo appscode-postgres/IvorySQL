@@ -31,6 +31,7 @@ CREATE OR REPLACE PACKAGE sys.dbms_output AUTHID CURRENT_USER IS
   PROCEDURE get_line(line OUT VARCHAR2, status OUT INTEGER);
   PROCEDURE get_lines(lines OUT TEXT[], numlines IN OUT INTEGER);
   PROCEDURE get_lines(lines OUT chararr, numlines IN OUT INTEGER);
+  PROCEDURE get_lines(lines OUT sys.dbmsoutput_linesarray, numlines IN OUT INTEGER);
 END;
 $pkg$;
 
@@ -113,6 +114,14 @@ CREATE OR REPLACE PACKAGE BODY sys.dbms_output IS
     FOR i IN 1 .. numlines LOOP
       lines(i) := result.lines[i];
     END LOOP;
+  END;
+
+  PROCEDURE get_lines(lines OUT sys.dbmsoutput_linesarray, numlines IN OUT INTEGER) IS
+    result sys.dbms_output_lines;
+  BEGIN
+    SELECT * INTO result FROM sys.ora_dbms_output_get_lines(numlines);
+    lines := result.lines;
+    numlines := result.numlines;
   END;
 END;
 $pkg$;
