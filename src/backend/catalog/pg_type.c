@@ -21,6 +21,7 @@
 #include "catalog/catalog.h"
 #include "catalog/dependency.h"
 #include "catalog/indexing.h"
+#include "catalog/namespace.h"
 #include "catalog/objectaccess.h"
 #include "catalog/pg_collation.h"
 #include "catalog/pg_namespace.h"
@@ -40,6 +41,49 @@
 
 /* Potentially set by pg_upgrade_support functions */
 Oid			binary_upgrade_next_pg_type_oid = InvalidOid;
+
+/*
+ * Types that the scripts of initdb make in Oracle mode, and whose OIDs are in the
+ * data of users: that of a composite type is in each value, and that of an
+ * element in each array.  pg_upgrade copies the data, so never change these OIDs,
+ * and add all new types of that kind.  They are from FirstFixedInitdbTypeId to
+ * LastExtraInitdbObjectId, where the counter of initdb doesn't get.  They can't be
+ * below FirstUnpinnedObjectId, since a type of an extension must not be pinned,
+ * and there is no room between that and FirstNormalObjectId.
+ * pg_upgrade checks for the OIDs that former versions have used.
+ */
+static const struct
+{
+	const char *name;
+	Oid			oid;
+	Oid			array_oid;
+}			initdb_types[] = {
+	{"object_ref", 2100999900, 2100999901},
+	{"xmltype", 2100999902, 2100999903},
+	{"ora_name_list_t", 2100999904, 2100999905},
+};
+
+/*
+ * GetInitdbTypeOid
+ *
+ * Get the fixed OID for a new type of the schema sys, or for its array type.
+ * Returns InvalidOid if the type gets one from the counter, as all types do after
+ * initdb.
+ */
+Oid
+GetInitdbTypeOid(const char *typeName, Oid typeNamespace, bool array)
+{
+	if (IsPostmasterEnvironment || IsBootstrapProcessingMode() ||
+		IsBinaryUpgrade || typeNamespace != get_namespace_oid("sys", true))
+		return InvalidOid;
+
+	for (int i = 0; i < lengthof(initdb_types); i++)
+	{
+		if (strcmp(typeName, initdb_types[i].name) == 0)
+			return array ? initdb_types[i].array_oid : initdb_types[i].oid;
+	}
+	return InvalidOid;
+}
 
 /* ----------------------------------------------------------------
  *		TypeShellMake
@@ -145,8 +189,10 @@ TypeShellMake(const char *typeName, Oid typeNamespace, Oid ownerId)
 	}
 	else
 	{
-		typoid = GetNewOidWithIndex(pg_type_desc, TypeOidIndexId,
-									Anum_pg_type_oid);
+		typoid = GetInitdbTypeOid(typeName, typeNamespace, false);
+		if (!OidIsValid(typoid))
+			typoid = GetNewOidWithIndex(pg_type_desc, TypeOidIndexId,
+										Anum_pg_type_oid);
 	}
 
 	values[Anum_pg_type_oid - 1] = ObjectIdGetDatum(typoid);

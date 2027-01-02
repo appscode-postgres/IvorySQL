@@ -67,6 +67,34 @@ is( $old->safe_psql(
 		q{SELECT min(oid) FROM pg_class WHERE oid >= 16384 AND oid < 2100000000}),
 	'the first object of a user is the one of the standalone backend');
 
+# The OID of some types is in the data of users, so it's the same in all versions.
+# If a new type appears in the second list, give it a fixed OID, too, in
+# GetInitdbTypeOid().
+is( $old->safe_psql(
+		'template1',
+		q{SELECT string_agg(oid || ' ' || typname, ', ' ORDER BY oid) FROM pg_type
+		    WHERE oid BETWEEN 2100999900 AND 2100999999}),
+	'2100999900 object_ref, 2100999901 _object_ref, 2100999902 xmltype, 2100999903 _xmltype, '
+	  . '2100999904 ora_name_list_t, 2100999905 _ora_name_list_t',
+	'types with fixed OIDs');
+is( $old->safe_psql(
+		'template1',
+		q{SELECT string_agg(t.typname, ', ' ORDER BY t.oid)
+		    FROM pg_type t LEFT JOIN pg_type e ON e.typarray = t.oid
+		    WHERE t.typnamespace = 'sys'::regnamespace AND t.oid >= 12000
+		      AND t.oid NOT BETWEEN 2100999900 AND 2100999999
+		      AND t.typtype <> 'c' AND coalesce(e.typtype, '-') <> 'c'}),
+	'',
+	'no other types that users can store');
+is( $old->safe_psql(
+		'template1',
+		q{SELECT count(*) FROM (SELECT oid FROM pg_class UNION ALL SELECT oid FROM pg_proc
+		    UNION ALL SELECT oid FROM pg_constraint UNION ALL SELECT oid FROM pg_operator
+		    UNION ALL SELECT oid FROM pg_rewrite UNION ALL SELECT oid FROM pg_cast) o
+		    WHERE oid BETWEEN 2100999900 AND 2100999999}),
+	'0',
+	'no other objects have these OIDs');
+
 # The function is only for initdb.
 my ($ret, $stdout, $stderr) = $old->psql('postgres',
 	'SELECT pg_stop_making_initdb_objects()');

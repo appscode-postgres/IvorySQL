@@ -119,8 +119,9 @@ static DataTypesUsageChecks data_types_usage_checks[] =
 	 * NOT what to use.  Eventually we may need a test on the source cluster's
 	 * version to select the correct value.
 	 *
-	 * sys.rowid and sys.urowid were composite types once.  There is a separate
-	 * check for them below.
+	 * sys.rowid and sys.urowid were composite types once.  There are separate
+	 * checks for them and for sys.object_ref below.  ivorysql_ora can have types
+	 * with higher OIDs.
 	 */
 	{
 		.status = gettext_noop("Checking for system-defined composite types in user tables"),
@@ -128,8 +129,8 @@ static DataTypesUsageChecks data_types_usage_checks[] =
 		.base_query =
 		"SELECT t.oid FROM pg_catalog.pg_type t "
 		"LEFT JOIN pg_catalog.pg_namespace n ON t.typnamespace = n.oid "
-		" WHERE typtype = 'c' AND (t.oid < 16384 OR nspname = 'information_schema')"
-		" AND NOT (nspname = 'sys' AND t.oid IN (9538, 9539))",
+		" WHERE typtype = 'c' AND (t.oid < 16384 OR nspname IN ('information_schema', 'sys'))"
+		" AND NOT (nspname = 'sys' AND (t.oid IN (9538, 9539) OR typname = 'object_ref'))",
 		.report_text =
 		gettext_noop("Your installation contains system-defined composite types in user tables.\n"
 					 "These type OIDs are not stable across PostgreSQL versions,\n"
@@ -303,6 +304,35 @@ static DataTypesUsageChecks data_types_usage_checks[] =
 					 "the tables into the new cluster.\n"),
 		.threshold_version = MANUAL_CHECK,
 		.version_hook = rowid_check_applicable
+	},
+
+	/*
+	 * The value of a composite type contains the OID of the type, and an array
+	 * that of the type of its elements.  Types that initdb makes in Oracle mode
+	 * got these OIDs from the counter once, so the new cluster can have given
+	 * them to something else.  The fixed ones are in GetInitdbTypeOid().
+	 */
+	{
+		.status = gettext_noop("Checking for the old format of REF and arrays in user tables"),
+		.report_filename = "tables_using_old_type_oids.txt",
+		.base_query =
+		"SELECT t.oid FROM pg_catalog.pg_type t "
+		"JOIN pg_catalog.pg_namespace n ON t.typnamespace = n.oid "
+		"LEFT JOIN pg_catalog.pg_type e ON e.typarray = t.oid "
+		" WHERE n.nspname = 'sys' AND "
+		"  ((t.typname = 'object_ref' AND t.oid <> 2100999900) OR "
+		"   (e.oid >= 12000 AND e.typtype <> 'c' AND "
+		"    (e.typname, e.oid::pg_catalog.int8) NOT IN "
+		"     (('xmltype', 2100999902), ('ora_name_list_t', 2100999904))))",
+		.report_text =
+		gettext_noop("Your installation contains references (REF), or arrays and collections of\n"
+					 "a type such as XMLTYPE, in user tables.  In the old version, their values\n"
+					 "contain an OID that can have another meaning in the new cluster, so this\n"
+					 "cluster cannot currently be upgraded with pg_upgrade.  You can move the\n"
+					 "whole cluster with pg_dumpall instead.  Or dump the listed tables with\n"
+					 "pg_dump, drop them, restart the upgrade, and restore the tables into the\n"
+					 "new cluster.\n"),
+		.threshold_version = ALL_VERSIONS
 	},
 
 	/*

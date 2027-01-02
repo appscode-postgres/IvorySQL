@@ -687,7 +687,7 @@ StopGeneratingInitdbObjectIds(void)
 
 	nextOid = TransamVariables->nextOid;
 	if (!(nextOid >= FirstUnpinnedObjectId && nextOid < FirstNormalObjectId) &&
-		!(nextOid >= FirstExtraInitdbObjectId && nextOid <= LastExtraInitdbObjectId))
+		!(nextOid >= FirstExtraInitdbObjectId && nextOid < FirstFixedInitdbTypeId))
 		elog(ERROR, "OID counter is at %u, which is not in a range for initdb",
 			 nextOid);
 
