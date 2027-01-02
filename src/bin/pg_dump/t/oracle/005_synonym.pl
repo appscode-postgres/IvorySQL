@@ -35,6 +35,7 @@ $node->safe_psql(
 	CREATE SYNONYM aa.syn_sq FOR zz.sq;
 	CREATE PUBLIC SYNONYM pub_t FOR zz.t;
 	CREATE PUBLIC SYNONYM "Pub Odd" FOR aa."Odd ""Name";
+	CREATE OR REPLACE PUBLIC SYNONYM dict FOR zz.t;
 	COMMENT ON SYNONYM aa.syn_t IS 'private one';
 	COMMENT ON PUBLIC SYNONYM pub_t IS 'public one';
 	ALTER SYNONYM aa.syn_t OWNER TO syn_user;
@@ -124,12 +125,17 @@ like(
 	'private synonym');
 like(
 	$dump,
-	qr/^CREATE PUBLIC SYNONYM pub_t FOR zz\.t;$/m,
+	qr/^CREATE OR REPLACE PUBLIC SYNONYM pub_t FOR zz\.t;$/m,
 	'public synonym');
 like(
 	$dump,
-	qr/^CREATE PUBLIC SYNONYM "Pub Odd" FOR aa\."Odd ""Name";$/m,
+	qr/^CREATE OR REPLACE PUBLIC SYNONYM "Pub Odd" FOR aa\."Odd ""Name";$/m,
 	'names are quoted');
+like(
+	$dump,
+	qr/^CREATE OR REPLACE PUBLIC SYNONYM dict FOR zz\.t;$/m,
+	'synonym that replaced one of the extension');
+unlike($dump, qr/SYNONYM global_name/, 'the others of the extension');
 like(
 	$dump,
 	qr/^ALTER SYNONYM aa\.syn_t OWNER TO syn_user;$/m,
@@ -150,9 +156,9 @@ for my $db (qw(syn_plain syn_custom))
 	is(sorted_lines($again), sorted_lines($dump), "$db has the same dump");
 	is( $node->safe_psql(
 			$db,
-			q{SELECT aa.a_pkg.get(), aa.a_func(1, NULL) FROM dual},
+			q{SELECT aa.a_pkg.get(), aa.a_func(1, NULL), name FROM dict},
 			connect_to_oraport => 1),
-		'one|one',
+		'one|one|one',
 		"synonyms work in $db");
 	is( $node->safe_psql(
 			$db,

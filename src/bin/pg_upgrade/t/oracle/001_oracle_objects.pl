@@ -66,6 +66,11 @@ $old->command_ok(
 		'--file' => "$sqldir/objects.sql"
 	],
 	'create objects');
+# The new cluster has one of this name from the extension.
+$old->safe_psql(
+	'src',
+	'CREATE OR REPLACE PUBLIC SYNONYM dict FOR app.emp',
+	connect_to_oraport => 1);
 
 # An extension that was created again can't be restored with pg_restore.
 $old->safe_psql('postgres', 'CREATE DATABASE new_extension');
