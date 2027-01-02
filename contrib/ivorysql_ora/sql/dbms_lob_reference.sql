@@ -1836,6 +1836,48 @@ BEGIN
 END;
 /
 
+-- A package with the rights of the caller is used by two users in a transaction.
+-- This replaces the plans of its expressions, and the next transaction must get the
+-- new ones.
+CREATE PACKAGE lob_ref_i AUTHID CURRENT_USER IS
+  FUNCTION f(p clob) RETURN clob;
+  FUNCTION g(p clob) RETURN clob;
+END;
+/
+CREATE PACKAGE BODY lob_ref_i IS
+  FUNCTION g(p clob) RETURN clob IS BEGIN RETURN p; END;
+  FUNCTION f(p clob) RETURN clob IS BEGIN RETURN g(p); END;
+END;
+/
+CREATE FUNCTION lob_ref_i2(p clob) RETURN clob AUTHID DEFINER IS BEGIN RETURN lob_ref_i.f(p); END;
+/
+CREATE USER lob_ref_u;
+GRANT EXECUTE ON PACKAGE lob_ref_i TO lob_ref_u;
+GRANT EXECUTE ON FUNCTION lob_ref_i2(clob) TO lob_ref_u;
+GRANT SELECT, UPDATE ON lob_ref_t TO lob_ref_u;
+SET SESSION AUTHORIZATION lob_ref_u;
+DECLARE
+  l clob; m clob;
+BEGIN
+  FOR i IN 1 .. 4 LOOP
+    l := lob_ref_i2('x') || lob_ref_i.f('y');
+    COMMIT;
+    FOR j IN 1 .. 20 LOOP
+      EXECUTE IMMEDIATE 'DECLARE n number := ' || j || '; BEGIN n := n + 1; END;';
+    END LOOP;
+    SELECT c INTO l FROM lob_ref_t WHERE id = 1 FOR UPDATE;
+    m := lob_ref_i.f(l);
+    DBMS_LOB.WRITEAPPEND(m, 1, 'z');
+    COMMIT;
+  END LOOP;
+  SELECT c INTO l FROM lob_ref_t WHERE id = 1;
+  RAISE INFO '%', l;
+END;
+/
+RESET SESSION AUTHORIZATION;
+DROP FUNCTION lob_ref_i2;
+DROP PACKAGE lob_ref_i;
+
 DROP PROCEDURE lob_ref_d;
 DROP PACKAGE lob_ref_p;
 DROP FUNCTION lob_ref_k;
@@ -1846,3 +1888,4 @@ DROP PROCEDURE lob_ref_start;
 DROP TYPE lob_ref_o;
 DROP VIEW lob_ref_v;
 DROP TABLE lob_ref_t;
+DROP USER lob_ref_u CASCADE;
