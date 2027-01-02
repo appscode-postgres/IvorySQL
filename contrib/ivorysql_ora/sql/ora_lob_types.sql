@@ -42,9 +42,19 @@ FETCH cur;
 COMMIT;
 SELECT UPPER(c) AS x FROM lob_types WHERE v = $1 \bind 'ghi' \gdesc
 
+-- collections, and a domain over one
+CREATE TYPE lob_types_list AS TABLE OF clob;
+CREATE TYPE lob_types_array AS VARRAY(3) OF number;
+CREATE DOMAIN lob_types_domain AS lob_types_list;
+SELECT lob_types_list(c) AS l, CAST(NULL AS lob_types_array) AS a, CAST(NULL AS lob_types_domain) AS d,
+	CAST(NULL AS number[]) AS n FROM lob_types \gdesc
+
 -- without the setting
 SET ivorysql.report_domain_types = off;
 SELECT c, TO_CLOB('x') AS x, b, r FROM lob_types \gdesc
+SELECT lob_types_list(c) AS l, CAST(NULL AS lob_types_array) AS a FROM lob_types \gdesc
+DROP TYPE lob_types_list CASCADE;
+DROP TYPE lob_types_array;
 ALTER SYSTEM SET ivorysql.report_domain_types = on;
 ALTER USER current_user SET ivorysql.report_domain_types = on;
 
