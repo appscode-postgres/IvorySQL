@@ -224,6 +224,69 @@ SELECT t.name, t.parent.name AS parent FROM orf_tree t ORDER BY id;
 SELECT 1 AS scope, x.scope scope FROM (SELECT 2 AS scope FROM dual) x;
 DROP TABLE orf_scope, orf_others, orf_wrong, orf_tree;
 
+-- Collections of references
+CREATE TYPE orf_item AS OBJECT (id NUMBER, name VARCHAR2(10));
+/
+CREATE TABLE orf_items OF orf_item;
+INSERT INTO orf_items VALUES (1, 'one');
+INSERT INTO orf_items VALUES (2, 'two');
+INSERT INTO orf_items VALUES (3, 'three');
+CREATE TYPE orf_ref_table AS TABLE OF REF orf_item;
+CREATE TYPE orf_ref_array AS VARRAY(2) OF REF orf_item;
+CREATE TYPE orf_box AS OBJECT (id NUMBER, items orf_ref_table, two orf_ref_array);
+/
+-- as the type of columns and of attributes
+CREATE TABLE orf_boxes (id NUMBER, t orf_ref_table, v orf_ref_array, b orf_box) NESTED TABLE t STORE AS orf_boxes_t;
+INSERT INTO orf_boxes SELECT 1, orf_ref_table(REF(a), REF(b), NULL), orf_ref_array(REF(b)),
+  orf_box(7, orf_ref_table(REF(b)), orf_ref_array(REF(a), REF(b)))
+  FROM orf_items a, orf_items b WHERE a.id = 1 AND b.id = 2;
+INSERT INTO orf_boxes VALUES (2, orf_ref_table(), NULL, NULL);
+SELECT id, CARDINALITY(t) AS t, CARDINALITY(v) AS v FROM orf_boxes ORDER BY id;
+SELECT x.id, DEREF(e.COLUMN_VALUE).name AS name FROM orf_boxes x, TABLE(x.t) e ORDER BY x.id, name NULLS LAST;
+SELECT x.id, DEREF(e.COLUMN_VALUE).name AS name FROM orf_boxes x, TABLE(x.v) e ORDER BY x.id, name;
+SELECT x.b.id, DEREF(e.COLUMN_VALUE).name AS name FROM orf_boxes x, TABLE(x.b.two) e WHERE x.id = 1 ORDER BY name;
+-- the reference is one column, also in a view
+SELECT * FROM TABLE(SELECT t FROM orf_boxes WHERE id = 1);
+SELECT VALUE(e).name AS name FROM orf_boxes x, TABLE(x.v) e;
+SELECT i.id FROM orf_items i WHERE REF(i) IN (SELECT COLUMN_VALUE FROM orf_boxes x, TABLE(x.t)) ORDER BY i.id;
+CREATE VIEW orf_elements AS SELECT x.id, e.COLUMN_VALUE AS r, e.COLUMN_VALUE.name AS name FROM orf_boxes x, TABLE(x.t) e;
+SELECT * FROM orf_elements ORDER BY id, name NULLS LAST;
+-- a VARRAY has its limit, and the elements must be references to the type
+INSERT INTO orf_boxes (id, v) SELECT 3, orf_ref_array(REF(a), REF(a), REF(a)) FROM orf_items a WHERE a.id = 1;
+SELECT orf_ref_table(1) FROM dual;
+-- in PL/iSQL
+DECLARE
+  l orf_ref_table;
+  v orf_ref_array := orf_ref_array();
+  o orf_item;
+BEGIN
+  SELECT REF(i) BULK COLLECT INTO l FROM orf_items i ORDER BY i.id DESC;
+  FOR k IN 1 .. l.COUNT LOOP
+    SELECT DEREF(l(k)) INTO o FROM dual;
+    RAISE INFO '% %', k, o.name;
+  END LOOP;
+  v.EXTEND;
+  v(1) := l(3);
+  SELECT DEREF(v(1)) INTO o FROM dual;
+  RAISE INFO '% of %: %', v.COUNT, v.LIMIT, o.name;
+  INSERT INTO orf_boxes (id, t, v) VALUES (4, l, v);
+  SELECT t INTO l FROM orf_boxes WHERE id = 1;
+  RAISE INFO '% references, the last one is null: %', l.COUNT, l(3) IS NULL;
+END;
+/
+SELECT x.id, DEREF(e.COLUMN_VALUE).id AS item FROM orf_boxes x, TABLE(x.t) e WHERE x.id = 4 ORDER BY item;
+-- a reference whose object is deleted stays in its collection
+DELETE FROM orf_items WHERE id = 2;
+SELECT x.id, CASE WHEN e.COLUMN_VALUE IS DANGLING THEN 'dangling' ELSE DEREF(e.COLUMN_VALUE).name END AS name
+  FROM orf_boxes x, TABLE(x.t) e WHERE x.id = 4 ORDER BY name;
+DROP VIEW orf_elements;
+DROP TABLE orf_boxes;
+DROP TYPE orf_box;
+DROP TYPE orf_ref_array;
+DROP TYPE orf_ref_table;
+DROP TABLE orf_items;
+DROP TYPE orf_item;
+
 DROP VIEW orf_view;
 DROP FUNCTION orf_definer;
 DROP FUNCTION orf_invoker;
