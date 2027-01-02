@@ -35,7 +35,9 @@
 #include "tcop/utility.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
+#include "utils/guc.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_nls.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
 
@@ -1657,6 +1659,7 @@ ImportForeignSchema(ImportForeignSchemaStmt *stmt)
 			RawStmt    *rs = lfirst_node(RawStmt, lc2);
 			CreateForeignTableStmt *cstmt = (CreateForeignTableStmt *) rs->stmt;
 			PlannedStmt *pstmt;
+			int			nestlevel;
 
 			/*
 			 * Because we only allow CreateForeignTableStmt, we can skip parse
@@ -1686,10 +1689,16 @@ ImportForeignSchema(ImportForeignSchemaStmt *stmt)
 			pstmt->stmt_len = rs->stmt_len;
 			pstmt->planOrigin = PLAN_STMT_INTERNAL;
 
-			/* Execute statement */
+			/*
+			 * Execute statement.  Constants in defaults don't have the formats
+			 * that this session has for Oracle's types for dates.
+			 */
+			nestlevel = NewGUCNestLevel();
+			ora_set_iso_datetime_io(ISO_DATETIME_GMT);
 			ProcessUtility(pstmt, cmd, false,
 						   PROCESS_UTILITY_SUBCOMMAND, NULL, NULL,
 						   None_Receiver, NULL);
+			AtEOXact_GUC(true, nestlevel);
 
 			/* Be sure to advance the command counter between subcommands */
 			CommandCounterIncrement();

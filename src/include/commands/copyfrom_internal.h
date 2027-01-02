@@ -79,6 +79,7 @@ typedef struct CopyFromStateData
 	copy_data_source_cb data_source_cb; /* function for reading data */
 
 	CopyFormatOptions opts;
+	bool		from_publisher; /* initial copy of logical replication */
 	bool	   *convert_select_flags;	/* per-column CSV/TEXT CS flags */
 	Node	   *whereClause;	/* WHERE condition (or NULL) */
 

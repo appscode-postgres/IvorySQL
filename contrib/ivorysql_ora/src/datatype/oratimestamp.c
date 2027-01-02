@@ -286,6 +286,13 @@ oratimestamp_in(PG_FUNCTION_ARGS)
 	struct pg_tm tm;
 	fsec_t		fsec;
 
+	if (iso_datetime_io != ISO_DATETIME_OFF)
+	{
+		Timestamp	value = ora_iso_timestamp_in(str, ORATIMESTAMPOID);
+
+		OraAdjustTimestampForTypmod(&value, typmod);
+		PG_RETURN_TIMESTAMP(value);
+	}
 	if (ora_nls_io_calendar())
 		return ora_nls_io_call(fcinfo, oratimestamp_in);
 
@@ -320,6 +327,8 @@ oratimestamp_out(PG_FUNCTION_ARGS)
 {
 	Timestamp	timestamp = PG_GETARG_TIMESTAMP(0);
 
+	if (iso_datetime_io != ISO_DATETIME_OFF)
+		PG_RETURN_CSTRING(ora_iso_timestamp_out(PG_GETARG_TIMESTAMP(0), ORATIMESTAMPOID));
 	if (ora_nls_io_calendar())
 		return ora_nls_io_call(fcinfo, oratimestamp_out);
 

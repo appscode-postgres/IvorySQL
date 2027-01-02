@@ -194,6 +194,13 @@ oratimestamptz_in(PG_FUNCTION_ARGS)
 	int32		typmod = PG_GETARG_INT32(2);
 	Oid			collid = PG_GET_COLLATION();
 
+	if (iso_datetime_io != ISO_DATETIME_OFF)
+	{
+		TimestampTz	value = ora_iso_timestamp_in(str, ORATIMESTAMPTZOID);
+
+		OraAdjustTimestampForTypmod(&value, typmod);
+		PG_RETURN_TIMESTAMPTZ(value);
+	}
 	if (ora_nls_io_calendar())
 		return ora_nls_io_call(fcinfo, oratimestamptz_in);
 
@@ -245,6 +252,8 @@ oratimestamptz_out(PG_FUNCTION_ARGS)
 {
 	TimestampTz timestamp = PG_GETARG_TIMESTAMPTZ(0);
 
+	if (iso_datetime_io != ISO_DATETIME_OFF)
+		PG_RETURN_CSTRING(ora_iso_timestamp_out(PG_GETARG_TIMESTAMPTZ(0), ORATIMESTAMPTZOID));
 	if (ora_nls_io_calendar())
 		return ora_nls_io_call(fcinfo, oratimestamptz_out);
 

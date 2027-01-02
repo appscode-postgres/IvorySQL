@@ -45,6 +45,7 @@
 #include "catalog/pg_user_mapping.h"
 #include "commands/defrem.h"
 #include "common/base64.h"
+#include "common/connect.h"
 #include "executor/spi.h"
 #include "foreign/foreign.h"
 #include "funcapi.h"
@@ -62,6 +63,8 @@
 #include "utils/hsearch.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/ora_compatible.h"
+#include "utils/ora_nls.h"
 #include "utils/rel.h"
 #include "utils/tuplestore.h"
 #include "utils/varlena.h"
@@ -151,7 +154,7 @@ static void validate_pkattnums(Relation rel,
 							   int **pkattnums, int *pknumatts);
 static bool is_valid_dblink_option(const PQconninfoOption *options,
 								   const char *option, Oid context);
-static int	applyRemoteGucs(PGconn *conn);
+static int	applyRemoteGucs(PGconn *conn, FunctionCallInfo fcinfo);
 static void restoreLocalGucs(int nestlevel);
 static bool UseScramPassthrough(ForeignServer *foreign_server, UserMapping *user);
 static void appendSCRAMKeysInfo(StringInfo buf);
@@ -1046,7 +1049,7 @@ materializeResult(FunctionCallInfo fcinfo, PGconn *conn, remoteConn *rconn,
 
 			/* Set GUCs to ensure we read GUC-sensitive data types correctly */
 			if (!is_sql_cmd)
-				nestlevel = applyRemoteGucs(conn);
+				nestlevel = applyRemoteGucs(conn, fcinfo);
 
 			oldcontext = MemoryContextSwitchTo(rsinfo->econtext->ecxt_per_query_memory);
 			tupstore = tuplestore_begin_heap(true, false, work_mem);
@@ -1288,7 +1291,7 @@ storeQueryResult(storeInfo *sinfo, PGconn *conn, const char *sql)
 			 * libpq has seen any earlier ParameterStatus protocol messages.
 			 */
 			if (first && nestlevel < 0)
-				nestlevel = applyRemoteGucs(conn);
+				nestlevel = applyRemoteGucs(conn, sinfo->fcinfo);
 
 			storeRow(sinfo, sinfo->cur_res, first);
 
@@ -3294,6 +3297,26 @@ is_valid_dblink_fdw_option(const PQconninfoOption *options, const char *option,
 	return is_valid_dblink_option(options, option, context);
 }
 
+/* Is there a column for which the time zone must be known? */
+static bool
+returnsLocalTimestamp(FunctionCallInfo fcinfo)
+{
+	TupleDesc	tupdesc;
+
+	if (get_call_result_type(fcinfo, NULL, &tupdesc) != TYPEFUNC_COMPOSITE)
+		return false;
+	for (int i = 0; i < tupdesc->natts; i++)
+	{
+		Oid			type = getBaseType(TupleDescAttr(tupdesc, i)->atttypid);
+		Oid			element = get_element_type(type);
+
+		if (type == ORATIMESTAMPLTZOID ||
+			(OidIsValid(element) && getBaseType(element) == ORATIMESTAMPLTZOID))
+			return true;
+	}
+	return false;
+}
+
 /*
  * Copy the remote session's values of GUCs that affect datatype I/O
  * and apply them locally in a new GUC nesting level.  Returns the new
@@ -3305,15 +3328,24 @@ is_valid_dblink_fdw_option(const PQconninfoOption *options, const char *option,
  * thrown in between, guc.c will take care of undoing the settings.
  */
 static int
-applyRemoteGucs(PGconn *conn)
+applyRemoteGucs(PGconn *conn, FunctionCallInfo fcinfo)
 {
 	static const char *const GUCsAffectingIO[] = {
 		"DateStyle",
-		"IntervalStyle"
+		"IntervalStyle",
+		/* only reported by a cluster in Oracle mode */
+		"nls_calendar",
+		"nls_date_format",
+		"nls_date_language",
+		"nls_timestamp_format",
+		"nls_timestamp_tz_format",
+		/* must be the last one, see below */
+		"TimeZone"
 	};
 
 	int			nestlevel = -1;
 	int			i;
+	bool		oracle = (PQparameterStatus(conn, "nls_date_format") != NULL);
 
 	for (i = 0; i < lengthof(GUCsAffectingIO); i++)
 	{
@@ -3329,6 +3361,18 @@ applyRemoteGucs(PGconn *conn)
 		 */
 		if (remoteVal == NULL)
 			continue;
+
+		if (i >= 2 && database_mode != DB_ORACLE)
+			break;
+
+		/*
+		 * The time zone is missing in the output of TIMESTAMP WITH LOCAL TIME
+		 * ZONE only.  Don't set it otherwise, since it could be one that this
+		 * server doesn't know.
+		 */
+		if (i == lengthof(GUCsAffectingIO) - 1 &&
+			(!oracle || !returnsLocalTimestamp(fcinfo)))
+			break;
 
 		/*
 		 * Avoid GUC-setting overhead if the remote and local GUCs already
@@ -3348,6 +3392,25 @@ applyRemoteGucs(PGconn *conn)
 		(void) set_config_option(gucName, remoteVal,
 								 PGC_USERSET, PGC_S_SESSION,
 								 GUC_ACTION_SAVE, true, 0, false);
+	}
+
+	/*
+	 * If the values of the remote server are of PostgreSQL's types, they have
+	 * the format of these.  Before version 19, a cluster in Oracle mode didn't
+	 * report its formats, so that one can't know which ones it has.
+	 */
+	if (database_mode == DB_ORACLE && !oracle)
+	{
+		const char *style = PQparameterStatus(conn, "DateStyle");
+
+		if (style && strncmp(style, "ISO", 3) == 0 &&
+			(PQparameterStatus(conn, IVORYSQL_PARAMETER) == NULL ||
+			 PQserverVersion(conn) >= 190000))
+		{
+			if (nestlevel < 0)
+				nestlevel = NewGUCNestLevel();
+			ora_set_iso_datetime_io(ISO_DATETIME_ON);
+		}
 	}
 
 	return nestlevel;

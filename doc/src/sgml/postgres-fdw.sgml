@@ -1258,6 +1258,13 @@ CREATE SUBSCRIPTION my_subscription SERVER subscription_server PUBLICATION testp
       servers 9.0 and newer and is set to <literal>2</literal> for older versions
      </para>
     </listitem>
+    <listitem>
+     <para>
+      On a server in Oracle mode, the formats and other settings for dates, numbers
+      and sorting are changed as well (see
+      <xref linkend="ivorysql-ora-nls-remote"/>)
+     </para>
+    </listitem>
    </itemizedlist>
    These are less likely to be problematic than <varname>search_path</varname>, but
    can be handled with function <literal>SET</literal> options if the need arises.

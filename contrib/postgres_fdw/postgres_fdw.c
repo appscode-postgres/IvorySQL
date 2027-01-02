@@ -52,6 +52,8 @@
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/ora_compatible.h"
+#include "utils/ora_nls.h"
 #include "utils/rel.h"
 #include "utils/sampling.h"
 #include "utils/selfuncs.h"
@@ -607,6 +609,8 @@ static void set_floatarr_arg(NullableDatum *arg, const char *s);
 static void produce_tuple_asynchronously(AsyncRequest *areq, bool fetch);
 static void fetch_more_data_begin(AsyncRequest *areq);
 static void complete_pending_request(AsyncRequest *areq);
+static int	set_reception_modes(void);
+static void reset_reception_modes(int nestlevel);
 static HeapTuple make_tuple_from_result_row(PGresult *res,
 											int row,
 											Relation rel,
@@ -3898,6 +3902,7 @@ fetch_more_data(ForeignScanState *node)
 	PGconn	   *conn = fsstate->conn;
 	PGresult   *res;
 	int			numrows;
+	int			nestlevel;
 	int			i;
 	MemoryContext oldcontext;
 
@@ -3945,6 +3950,7 @@ fetch_more_data(ForeignScanState *node)
 	fsstate->num_tuples = numrows;
 	fsstate->next_tuple = 0;
 
+	nestlevel = set_reception_modes();
 	for (i = 0; i < numrows; i++)
 	{
 		Assert(IsA(node->ss.ps.plan, ForeignScan));
@@ -3957,6 +3963,7 @@ fetch_more_data(ForeignScanState *node)
 									   node,
 									   fsstate->temp_cxt);
 	}
+	reset_reception_modes(nestlevel);
 
 	/* Update fetch_ct_2 */
 	if (fsstate->fetch_ct_2 < 2)
@@ -4008,6 +4015,9 @@ set_transmission_modes(void)
 								 PGC_USERSET, PGC_S_SESSION,
 								 GUC_ACTION_SAVE, true, 0, false);
 
+	/* the formats of Oracle's types for dates */
+	ora_set_iso_datetime_io(ISO_DATETIME_GMT);
+
 	/* a remote RAW or BLOB column only takes this format in Oracle mode */
 	if (bytea_output != BYTEA_OUTPUT_HEX)
 		(void) set_config_option("bytea_output", "hex",
@@ -4023,6 +4033,32 @@ set_transmission_modes(void)
 							 GUC_ACTION_SAVE, true, 0, false);
 
 	return nestlevel;
+}
+
+/*
+ * The same for values that come from the remote session.  It has other formats
+ * for Oracle's types for dates than this one, see configure_remote_session.  The
+ * output of other types can be read with any settings.
+ *
+ * Returns -1 if nothing has been changed.
+ */
+static int
+set_reception_modes(void)
+{
+	int			nestlevel;
+
+	if (database_mode != DB_ORACLE)
+		return -1;
+	nestlevel = NewGUCNestLevel();
+	ora_set_iso_datetime_io(ISO_DATETIME_GMT);
+	return nestlevel;
+}
+
+static void
+reset_reception_modes(int nestlevel)
+{
+	if (nestlevel >= 0)
+		AtEOXact_GUC(true, nestlevel);
 }
 
 /*
@@ -4426,6 +4462,7 @@ store_returning_result(PgFdwModifyState *fmstate,
 					   TupleTableSlot *slot, PGresult *res)
 {
 	HeapTuple	newtup;
+	int			nestlevel = set_reception_modes();
 
 	newtup = make_tuple_from_result_row(res, 0,
 										fmstate->rel,
@@ -4433,6 +4470,7 @@ store_returning_result(PgFdwModifyState *fmstate,
 										fmstate->retrieved_attrs,
 										NULL,
 										fmstate->temp_cxt);
+	reset_reception_modes(nestlevel);
 
 	/*
 	 * The returning slot will not necessarily be suitable to store heaptuples
@@ -4704,6 +4742,7 @@ get_returning_data(ForeignScanState *node)
 	else
 	{
 		HeapTuple	newtup;
+		int			nestlevel = set_reception_modes();
 
 		newtup = make_tuple_from_result_row(dmstate->result,
 											dmstate->next_tuple,
@@ -4712,6 +4751,7 @@ get_returning_data(ForeignScanState *node)
 											dmstate->retrieved_attrs,
 											node,
 											dmstate->temp_cxt);
+		reset_reception_modes(nestlevel);
 		ExecStoreHeapTuple(newtup, slot, false);
 		/* Get the updated/deleted tuple. */
 		if (dmstate->rel)
@@ -5453,6 +5493,8 @@ analyze_row_processor(PGresult *res, int row, PgFdwAnalyzeState *astate)
 
 	if (pos >= 0)
 	{
+		int			nestlevel = set_reception_modes();
+
 		/*
 		 * Create sample tuple from current result row, and store it in the
 		 * position determined above.  The tuple has to be created in anl_cxt.
@@ -5465,6 +5507,7 @@ analyze_row_processor(PGresult *res, int row, PgFdwAnalyzeState *astate)
 													   astate->retrieved_attrs,
 													   NULL,
 													   astate->temp_cxt);
+		reset_reception_modes(nestlevel);
 
 		MemoryContextSwitchTo(oldcontext);
 	}
@@ -5551,8 +5594,13 @@ postgresImportForeignStatistics(Relation relation, List *va_cols, int elevel)
 								 &remstats, &remattrmap, &attrcnt);
 
 	if (ok)
+	{
+		int			nestlevel = set_reception_modes();
+
 		ok = import_fetched_statistics(relation, schemaname, relname,
 									   &remstats, remattrmap, attrcnt);
+		reset_reception_modes(nestlevel);
+	}
 
 	if (ok)
 	{
@@ -8493,6 +8541,9 @@ complete_pending_request(AsyncRequest *areq)
  * Note: either rel or fsstate, but not both, can be NULL.  rel is NULL
  * if we're processing a remote join, while fsstate is NULL in a non-query
  * context such as ANALYZE, or if we're processing a non-scan query node.
+ *
+ * The caller must have called set_reception_modes(), once for all rows that it
+ * has, as this is expensive in comparison with a short row.
  */
 static HeapTuple
 make_tuple_from_result_row(PGresult *res,
@@ -8515,6 +8566,7 @@ make_tuple_from_result_row(PGresult *res,
 	int			j;
 
 	Assert(row < PQntuples(res));
+	Assert(database_mode != DB_ORACLE || iso_datetime_io == ISO_DATETIME_GMT);
 
 	/*
 	 * Do the following work in a temp context that we reset after each tuple.

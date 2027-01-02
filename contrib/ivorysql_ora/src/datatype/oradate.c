@@ -173,6 +173,8 @@ oradate_in(PG_FUNCTION_ARGS)
 	struct pg_tm tm;
 	fsec_t		fsec;
 
+	if (iso_datetime_io != ISO_DATETIME_OFF)
+		PG_RETURN_TIMESTAMP(ora_iso_timestamp_in(str, ORADATEOID));
 	if (ora_nls_io_calendar())
 		return ora_nls_io_call(fcinfo, oradate_in);
 
@@ -204,6 +206,8 @@ oradate_out(PG_FUNCTION_ARGS)
 {
 	Timestamp	timestamp = PG_GETARG_TIMESTAMP(0);
 
+	if (iso_datetime_io != ISO_DATETIME_OFF)
+		PG_RETURN_CSTRING(ora_iso_timestamp_out(PG_GETARG_TIMESTAMP(0), ORADATEOID));
 	if (ora_nls_io_calendar())
 		return ora_nls_io_call(fcinfo, oradate_out);
 

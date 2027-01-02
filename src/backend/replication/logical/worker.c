@@ -295,6 +295,8 @@
 #include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/ora_compatible.h"
+#include "utils/ora_nls.h"
 #include "utils/pg_lsn.h"
 #include "utils/rel.h"
 #include "utils/rls.h"
@@ -1033,6 +1035,24 @@ remote_slot_callbacks(Relation rel)
 }
 
 /*
+ * Call the input function for a value of the publisher.  Oracle's types for dates
+ * don't have the format of this session there, see SET_TRANSMISSION_NLS_SQL, but
+ * triggers and the like should, so that is only changed here.  After an error the
+ * worker ends.
+ */
+static Datum
+input_remote_value(Oid typinput, char *str, Oid typioparam, int32 typmod)
+{
+	Datum		result;
+
+	if (database_mode == DB_ORACLE)
+		iso_datetime_io = ISO_DATETIME_GMT;
+	result = OidInputFunctionCall(typinput, str, typioparam, typmod);
+	iso_datetime_io = ISO_DATETIME_OFF;
+	return result;
+}
+
+/*
  * Store tuple data into slot.
  *
  * Incoming data can be either text or binary format.
@@ -1077,8 +1097,8 @@ slot_store_data(TupleTableSlot *slot, LogicalRepRelMapEntry *rel,
 
 				getTypeInputInfo(att->atttypid, &typinput, &typioparam);
 				slot->tts_values[i] =
-					OidInputFunctionCall(typinput, colvalue->data,
-										 typioparam, att->atttypmod);
+					input_remote_value(typinput, colvalue->data,
+									   typioparam, att->atttypmod);
 				slot->tts_isnull[i] = false;
 			}
 			else if (tupleData->colstatus[remoteattnum] == LOGICALREP_COLUMN_BINARY)
@@ -1198,8 +1218,8 @@ slot_modify_data(TupleTableSlot *slot, TupleTableSlot *srcslot,
 
 				getTypeInputInfo(att->atttypid, &typinput, &typioparam);
 				slot->tts_values[i] =
-					OidInputFunctionCall(typinput, colvalue->data,
-										 typioparam, att->atttypmod);
+					input_remote_value(typinput, colvalue->data,
+									   typioparam, att->atttypmod);
 				slot->tts_isnull[i] = false;
 			}
 			else if (tupleData->colstatus[remoteattnum] == LOGICALREP_COLUMN_BINARY)

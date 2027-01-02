@@ -1292,6 +1292,63 @@ SELECT TO_CHAR(DATE '2026-01-02', 'DD Month YYYY', 'NLS_CALENDAR = ''English Hij
    </itemizedlist>
   </sect3>
 
+  <sect3 id="ivorysql-ora-nls-remote">
+   <title>Dates from and for Other Servers</title>
+
+   <para>
+    The text form of a date depends on the formats and the calendar of a session,
+    and another server has others.  Values that servers exchange don't change:
+   </para>
+
+   <itemizedlist>
+    <listitem>
+     <para>
+      <filename>postgres_fdw</filename> gives its sessions on a server in Oracle
+      mode exact formats, the Gregorian calendar, a period as decimal character,
+      and the sort <literal>BINARY</literal>.  Values and conditions are sent and
+      read in these formats.  The formats of the local session stay as they are.
+      Triggers and functions on the foreign server have the formats of
+      <filename>postgres_fdw</filename>, so they should convert strings with
+      <function>TO_DATE</function> and a format, or have a
+      <literal>SET</literal> option.  The constants in the defaults that
+      <command>IMPORT FOREIGN SCHEMA</command> reads are right, too.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      <filename>dblink</filename> reads dates with the formats, the calendar and, for
+      <type>TIMESTAMP WITH LOCAL TIME ZONE</type>, the time zone that the other
+      session has.  A server in Oracle mode reports these to the client as it
+      reports <varname>DateStyle</varname>.  It does this after a query string as a
+      whole, so a change must be in an earlier call, for example of
+      <function>dblink_exec</function>.  If the other server is in PostgreSQL mode or
+      <productname>PostgreSQL</productname> itself, and its
+      <varname>DateStyle</varname> is <literal>ISO</literal>, a value for a column
+      of a type for dates must have the ISO format; for a string with another one,
+      declare the column as <type>VARCHAR2</type> and use
+      <function>TO_DATE</function>.  <function>dblink_build_sql_insert</function>
+      and the like write values in the formats of the local session.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Logical replication: a subscriber asks the publisher for exact formats.
+      Triggers on the subscriber have the formats of its database.  A subscriber of
+      an older version still gets the formats of the publisher, and both must have
+      the same settings then.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      <filename>file_fdw</filename> reads a file with the formats of the session that
+      runs the query, as <command>COPY</command> does.  If sessions have different
+      ones, declare the column as <type>VARCHAR2</type> and convert it with
+      <function>TO_DATE</function> in a view.
+     </para>
+    </listitem>
+   </itemizedlist>
+  </sect3>
+
   <sect3 id="ivorysql-ora-nls-file">
    <title>Values of Your Own</title>
 
