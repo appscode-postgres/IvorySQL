@@ -28,6 +28,7 @@
 #include "utils/lsyscache.h"
 #include "utils/numeric.h"
 #include "utils/ora_compatible.h"
+#include "utils/ora_timestamptz.h"
 #include "utils/timestamp.h"
 #include "utils/tuplesort.h"
 
@@ -753,6 +754,14 @@ percentile_cont_number_final(PG_FUNCTION_ARGS)
 									   NULL));
 }
 
+static Datum
+percentile_datetime_result(Timestamp value, bool has_zone, int32 zone)
+{
+	OraTimestampTz result = {.moment = value, .zone = zone};
+
+	return has_zone ? OraTimestampTzGetDatum(result) : TimestampGetDatum(value);
+}
+
 /*
  * percentile_cont for Oracle's DATE and TIMESTAMP types
  *
@@ -767,9 +776,12 @@ percentile_cont_datetime_final(PG_FUNCTION_ARGS)
 	Numeric		offset;
 	Datum		floor_position;
 	int64		first_row;
+	Datum		first_datum;
 	Timestamp	first_val;
 	Timestamp	second_val;
 	Timestamp	result;
+	bool		has_zone;
+	int32		zone = 0;
 
 	if (!percentile_number_start(fcinfo, &percentile, &osastate))
 		PG_RETURN_NULL();
@@ -781,17 +793,29 @@ percentile_cont_datetime_final(PG_FUNCTION_ARGS)
 										 NumericGetDatum(position));
 	first_row = DatumGetInt64(DirectFunctionCall1(numeric_int8,
 												  floor_position));
-	first_val = DatumGetTimestamp(get_number_row(osastate, first_row, 0));
+	first_datum = get_number_row(osastate, first_row, 0);
+	has_zone = osastate->qstate->sortColType == ORATIMESTAMPTZOID;
+	if (has_zone)
+	{
+		OraTimestampTz value = DatumGetOraTimestampTz(first_datum);
+
+		/* an interpolated value gets the time zone of the first one */
+		first_val = value.moment;
+		zone = value.zone;
+	}
+	else
+		first_val = DatumGetTimestamp(first_datum);
 
 	if (DatumGetBool(DirectFunctionCall2(numeric_eq,
 										 NumericGetDatum(position),
 										 floor_position)))
-		PG_RETURN_TIMESTAMP(first_val);
+		return percentile_datetime_result(first_val, has_zone, zone);
 
-	second_val = DatumGetTimestamp(get_number_row(osastate, first_row + 1,
-												  first_row + 1));
+	second_val = has_zone ?
+		OraTimestampTzMoment(get_number_row(osastate, first_row + 1, first_row + 1)) :
+		DatumGetTimestamp(get_number_row(osastate, first_row + 1, first_row + 1));
 	if (second_val == first_val)
-		PG_RETURN_TIMESTAMP(first_val);
+		return percentile_datetime_result(first_val, has_zone, zone);
 	if (TIMESTAMP_NOT_FINITE(first_val) || TIMESTAMP_NOT_FINITE(second_val))
 		ereport(ERROR,
 				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
@@ -814,7 +838,7 @@ percentile_cont_datetime_final(PG_FUNCTION_ARGS)
 		result = first_val +
 			DatumGetInt64(DirectFunctionCall1(numeric_int8,
 											  NumericGetDatum(offset)));
-	PG_RETURN_TIMESTAMP(result);
+	return percentile_datetime_result(result, has_zone, zone);
 }
 
 /*

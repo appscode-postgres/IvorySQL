@@ -21067,6 +21067,18 @@ a_expr:		c_expr									{ $$ = $1; }
 												   COERCE_SQL_SYNTAX,
 												   @2);
 				}
+			| a_expr AT LOCAL						%prec AT
+				{
+					Node	   *zone = (Node *) makeFuncCall(OracleSystemFuncName("sessiontimezone"),
+															 NIL,
+															 COERCE_EXPLICIT_CALL,
+															 @2);
+
+					$$ = (Node *) makeFuncCall(OracleSystemFuncName("timezone"),
+											   list_make2(zone, $1),
+											   COERCE_EXPLICIT_CALL,
+											   @2);
+				}
 		/*
 		 * These operators must be called out explicitly in order to make use
 		 * of bison's automatic operator-precedence handling.  All other

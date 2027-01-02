@@ -118,7 +118,7 @@ SELECT vsize('2024-01-01 10:00:00'::timestamp);
 SELECT vsize('2024-01-01 10:00:00+08'::timestamptz);
  vsize 
 -------
-     8
+    12
 (1 row)
 
 -- NULL input returns NULL

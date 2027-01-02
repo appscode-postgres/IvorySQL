@@ -13,6 +13,7 @@
 #include "utils/float.h"
 #include "utils/inet.h"
 #include "utils/numeric.h"
+#include "utils/ora_timestamptz.h"
 #include "utils/timestamp.h"
 #include "utils/uuid.h"
 #include "utils/varbit.h"
@@ -209,8 +210,8 @@ oratimestamp_cmp(PG_FUNCTION_ARGS)
 static Datum
 oratimestamptz_cmp(PG_FUNCTION_ARGS)
 {
-	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
-	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
+	TimestampTz dt1 = PG_GETARG_ORATZ_MOMENT(0);
+	TimestampTz dt2 = PG_GETARG_ORATZ_MOMENT(1);
 
 	PG_RETURN_INT32(timestamp_cmp_internal(dt1, dt2));
 }
@@ -363,7 +364,15 @@ leftmostvalue_timestamp(void)
 
 GIN_SUPPORT(oratimestamp, false, leftmostvalue_timestamp, oratimestamp_cmp)
 
-GIN_SUPPORT(oratimestamptz, false, leftmostvalue_timestamp, oratimestamptz_cmp)
+static Datum
+leftmostvalue_timestamptz(void)
+{
+	OraTimestampTz value = {.moment = DT_NOBEGIN, .zone = 0};
+
+	return OraTimestampTzGetDatum(value);
+}
+
+GIN_SUPPORT(oratimestamptz, false, leftmostvalue_timestamptz, oratimestamptz_cmp)
 
 GIN_SUPPORT(oratimestampltz, false, leftmostvalue_timestamp, oratimestampltz_cmp)
 

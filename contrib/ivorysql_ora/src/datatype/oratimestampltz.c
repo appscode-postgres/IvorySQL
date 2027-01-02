@@ -49,6 +49,7 @@
 #include "utils/formatting.h"
 #include "utils/guc.h"
 #include "utils/ora_nls.h"
+#include "utils/ora_timestamptz.h"
 #include "utils/timestamp.h"
 
 #include "../include/common_datatypes.h"
@@ -97,6 +98,9 @@ PG_FUNCTION_INFO_V1(oratimestampltz_ge_oratimestamptz);
 
 PG_FUNCTION_INFO_V1(oratimestampltz_oratimestamp);
 PG_FUNCTION_INFO_V1(oratimestampltz_oradate);
+PG_FUNCTION_INFO_V1(oratimestampltz_pl_number);
+PG_FUNCTION_INFO_V1(number_pl_oratimestampltz);
+PG_FUNCTION_INFO_V1(oratimestampltz_mi_number);
 
 
 /* common code for timestamptypmodin and timestamptztypmodin */
@@ -244,7 +248,7 @@ oratimestampltz_out(PG_FUNCTION_ARGS)
 	if (ora_nls_io_calendar())
 		return ora_nls_io_call(fcinfo, oratimestampltz_out);
 
-	PG_RETURN_CSTRING(ora_timestamp_output(fcinfo, true, nls_timestamp_format));
+	PG_RETURN_CSTRING(ora_timestamp_output(fcinfo, ORATIMESTAMPLTZOID, nls_timestamp_format));
 }
 
 /*
@@ -521,7 +525,7 @@ Datum
 oratimestampltz_eq_oratimestamptz(PG_FUNCTION_ARGS)
 {
 	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
-	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
+	Timestamp	dt2 = PG_GETARG_ORATZ_MOMENT(1);
 
 	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) == 0);
 }
@@ -530,7 +534,7 @@ Datum
 oratimestampltz_ne_oratimestamptz(PG_FUNCTION_ARGS)
 {
 	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
-	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
+	Timestamp	dt2 = PG_GETARG_ORATZ_MOMENT(1);
 
 	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) != 0);
 }
@@ -539,7 +543,7 @@ Datum
 oratimestampltz_lt_oratimestamptz(PG_FUNCTION_ARGS)
 {
 	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
-	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
+	Timestamp	dt2 = PG_GETARG_ORATZ_MOMENT(1);
 
 	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) < 0);
 }
@@ -548,7 +552,7 @@ Datum
 oratimestampltz_gt_oratimestamptz(PG_FUNCTION_ARGS)
 {
 	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
-	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
+	Timestamp	dt2 = PG_GETARG_ORATZ_MOMENT(1);
 
 	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) > 0);
 }
@@ -557,7 +561,7 @@ Datum
 oratimestampltz_le_oratimestamptz(PG_FUNCTION_ARGS)
 {
 	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
-	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
+	Timestamp	dt2 = PG_GETARG_ORATZ_MOMENT(1);
 
 	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) <= 0);
 }
@@ -566,7 +570,7 @@ Datum
 oratimestampltz_ge_oratimestamptz(PG_FUNCTION_ARGS)
 {
 	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
-	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
+	Timestamp	dt2 = PG_GETARG_ORATZ_MOMENT(1);
 
 	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) >= 0);
 }
@@ -628,7 +632,7 @@ Datum
 oratimestampltz_cmp_oratimestamptz(PG_FUNCTION_ARGS)
 {
 	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
-	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
+	Timestamp	dt2 = PG_GETARG_ORATZ_MOMENT(1);
 
 	PG_RETURN_INT32(timestamp_cmp_internal(dt1, dt2));
 }
@@ -734,4 +738,47 @@ oratimestampltz_oratimestamp(PG_FUNCTION_ARGS)
 					 errmsg("timestamp out of range")));
 	}
 	PG_RETURN_TIMESTAMP(result);
+}
+
+/*
+ * With a number of days, the result is a DATE in the time zone of the session.
+ */
+static Timestamp
+add_days(TimestampTz value, Numeric days, int sign)
+{
+	struct pg_tm tm;
+	fsec_t		fsec;
+	int			tz;
+	Timestamp	result;
+	float8		usecs;
+
+	if (TIMESTAMP_NOT_FINITE(value))
+		return value;
+
+	/* without the time zone and the fraction of the seconds */
+	if (timestamp2tm(value, &tz, &tm, &fsec, NULL, NULL) != 0 ||
+		tm2timestamp(&tm, 0, NULL, &result) != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
+				 errmsg("timestamp out of range")));
+	usecs = DatumGetFloat8(DirectFunctionCall1(numeric_float8, NumericGetDatum(days)));
+	return result + sign * rint(usecs * USECS_PER_DAY);
+}
+
+Datum
+oratimestampltz_pl_number(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_TIMESTAMP(add_days(PG_GETARG_TIMESTAMPTZ(0), PG_GETARG_NUMERIC(1), 1));
+}
+
+Datum
+number_pl_oratimestampltz(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_TIMESTAMP(add_days(PG_GETARG_TIMESTAMPTZ(1), PG_GETARG_NUMERIC(0), 1));
+}
+
+Datum
+oratimestampltz_mi_number(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_TIMESTAMP(add_days(PG_GETARG_TIMESTAMPTZ(0), PG_GETARG_NUMERIC(1), -1));
 }

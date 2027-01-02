@@ -59,6 +59,7 @@
 #include "utils/acl.h"
 #include "utils/builtins.h"
 #include "utils/fmgroids.h"
+#include "utils/formatting.h"
 #include "utils/guc.h"
 #include "utils/hsearch.h"
 #include "utils/lsyscache.h"
@@ -154,6 +155,7 @@ static void validate_pkattnums(Relation rel,
 							   int **pkattnums, int *pknumatts);
 static bool is_valid_dblink_option(const PQconninfoOption *options,
 								   const char *option, Oid context);
+static void requestTimeZones(PGconn *conn);
 static int	applyRemoteGucs(PGconn *conn, FunctionCallInfo fcinfo);
 static void restoreLocalGucs(int nestlevel);
 static bool UseScramPassthrough(ForeignServer *foreign_server, UserMapping *user);
@@ -292,6 +294,7 @@ dblink_get_conn(char *conname_or_str,
 		dblink_security_check(conn, NULL, connstr);
 		if (PQclientEncoding(conn) != GetDatabaseEncoding())
 			PQsetClientEncoding(conn, GetDatabaseEncodingName());
+		requestTimeZones(conn);
 		freeconn = true;
 		conname = NULL;
 	}
@@ -423,6 +426,7 @@ dblink_connect(PG_FUNCTION_ARGS)
 	/* attempt to set client encoding to match server encoding, if needed */
 	if (PQclientEncoding(conn) != GetDatabaseEncoding())
 		PQsetClientEncoding(conn, GetDatabaseEncodingName());
+	requestTimeZones(conn);
 
 	/* all OK, save away the conn */
 	if (connname)
@@ -3297,9 +3301,25 @@ is_valid_dblink_fdw_option(const PQconninfoOption *options, const char *option,
 	return is_valid_dblink_option(options, option, context);
 }
 
+/*
+ * Let a server in Oracle mode write TIMESTAMP WITH TIME ZONE with the region.
+ * In the session of a PostgreSQL client it only writes the offset otherwise.
+ * Older servers don't have the setting, and an error doesn't matter here.
+ */
+static void
+requestTimeZones(PGconn *conn)
+{
+	if (database_mode == DB_ORACLE && PQparameterStatus(conn, "nls_date_format"))
+		PQclear(libpqsrv_exec(conn,
+							  "SELECT pg_catalog.set_config(name, 'on', false) "
+							  "FROM pg_catalog.pg_settings "
+							  "WHERE name OPERATOR(pg_catalog.=) 'ivorysql.exact_timestamptz'",
+							  dblink_we_get_result));
+}
+
 /* Is there a column for which the time zone must be known? */
 static bool
-returnsLocalTimestamp(FunctionCallInfo fcinfo)
+returnsTimestamp(FunctionCallInfo fcinfo, Oid timestamp_type)
 {
 	TupleDesc	tupdesc;
 
@@ -3310,8 +3330,8 @@ returnsLocalTimestamp(FunctionCallInfo fcinfo)
 		Oid			type = getBaseType(TupleDescAttr(tupdesc, i)->atttypid);
 		Oid			element = get_element_type(type);
 
-		if (type == ORATIMESTAMPLTZOID ||
-			(OidIsValid(element) && getBaseType(element) == ORATIMESTAMPLTZOID))
+		if (type == timestamp_type ||
+			(OidIsValid(element) && getBaseType(element) == timestamp_type))
 			return true;
 	}
 	return false;
@@ -3347,6 +3367,22 @@ applyRemoteGucs(PGconn *conn, FunctionCallInfo fcinfo)
 	int			i;
 	bool		oracle = (PQparameterStatus(conn, "nls_date_format") != NULL);
 
+	/* These values have a time zone of their own, which must not get lost */
+	if (oracle && database_mode == DB_ORACLE &&
+		returnsTimestamp(fcinfo, ORATIMESTAMPTZOID))
+	{
+		const char *format = PQparameterStatus(conn, "nls_timestamp_tz_format");
+		const char *upper = format ? asc_toupper(format, strlen(format)) : NULL;
+
+		if (upper != NULL && strstr(upper, "TZR") == NULL &&
+			strstr(upper, "TZH") == NULL && strcmp(upper, "PG") != 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_FDW_INVALID_DATA_TYPE),
+					 errmsg("the remote server sends values of type TIMESTAMP WITH TIME ZONE without their time zone"),
+					 errdetail("Its setting \"nls_timestamp_tz_format\" is \"%s\".", format),
+					 errhint("Use a format with TZR or TZH:TZM there, for example with dblink_exec().")));
+	}
+
 	for (i = 0; i < lengthof(GUCsAffectingIO); i++)
 	{
 		const char *gucName = GUCsAffectingIO[i];
@@ -3371,7 +3407,7 @@ applyRemoteGucs(PGconn *conn, FunctionCallInfo fcinfo)
 		 * server doesn't know.
 		 */
 		if (i == lengthof(GUCsAffectingIO) - 1 &&
-			(!oracle || !returnsLocalTimestamp(fcinfo)))
+			(!oracle || !returnsTimestamp(fcinfo, ORATIMESTAMPLTZOID)))
 			break;
 
 		/*

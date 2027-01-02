@@ -1267,7 +1267,18 @@ ora_iso_timestamp_in(const char *str, Oid type)
 	Timestamp	result;
 	struct pg_tm tm;
 	fsec_t		fsec;
-	size_t		digits = strspn(str, "0123456789");
+	size_t		digits;
+	bool		bc = false;
+
+	/* The text of an invalid view can also have years as SYYYY writes them. */
+	if (*str == ' ')
+		str++;
+	else if (*str == '-' && isdigit((unsigned char) str[1]))
+	{
+		bc = true;
+		str++;
+	}
+	digits = strspn(str, "0123456789");
 
 	/*
 	 * A date in another format must not become a wrong one.  The functions below
@@ -1279,6 +1290,8 @@ ora_iso_timestamp_in(const char *str, Oid type)
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
 				 errmsg("date \"%s\" from another server is not in the ISO format", str)));
+	if (bc)
+		str = psprintf("%s BC", str);
 
 	if (type == ORATIMESTAMPTZOID)
 		result = DatumGetTimestampTz(DirectFunctionCall3(timestamptz_in,
@@ -1346,7 +1359,6 @@ ora_iso_timestamp_out(Timestamp timestamp, Oid type)
 		return pstrdup(buf);
 	}
 
-	/* a value that has its time zone in the text form can be in any */
 	if (type == ORATIMESTAMPLTZOID)
 		zone = iso_time_zone();
 	if (timestamp2tm(timestamp, zone ? &tz : NULL, &tm, &fsec, NULL, zone) != 0)
@@ -1358,8 +1370,6 @@ ora_iso_timestamp_out(Timestamp timestamp, Oid type)
 				   year, tm.tm_mon, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
 	if (type != ORADATEOID)
 		len += snprintf(buf + len, sizeof(buf) - len, ".%06d", (int) fsec);
-	if (type == ORATIMESTAMPTZOID)
-		len += snprintf(buf + len, sizeof(buf) - len, "+00:00");
 	if (tm.tm_year <= 0)
 		snprintf(buf + len, sizeof(buf) - len, " BC");
 	return pstrdup(buf);

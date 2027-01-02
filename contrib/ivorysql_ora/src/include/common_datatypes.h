@@ -28,6 +28,7 @@
 
 #include "fmgr.h"
 #include "datatype/timestamp.h"
+#include "utils/ora_timestamptz.h"
 
 #define ORACLE_MAX_TIMESTAMP_PRECISION	9
 #define ORACLE_MAX_INTERVAL_PRECISION	9
@@ -67,8 +68,11 @@ extern PGDLLEXPORT Datum oradate_cmp(PG_FUNCTION_ARGS);
 /* oratimestamp.c */
 extern void OraAdjustTimestampForTypmod(Timestamp *time, int32 typmod);
 extern PGDLLEXPORT Datum oratimestamp_cmp(PG_FUNCTION_ARGS);
+extern PGDLLEXPORT Datum oratimestamp_mi(PG_FUNCTION_ARGS);
+extern PGDLLEXPORT Datum oratimestamp_pl_interval(PG_FUNCTION_ARGS);
 
 /* oratimestamptz.c */
+extern OraTimestampTz ora_string_to_timestamptz(text *str, text *fmt, Oid collid);
 extern PGDLLEXPORT Datum oratimestamptz_cmp(PG_FUNCTION_ARGS);
 
 /* oratimestampltz.c */

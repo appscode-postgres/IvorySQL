@@ -31,6 +31,7 @@ contrib_targets += ora_btree_gist
 install_data(
   'ora_btree_gist.control',
   'ora_btree_gist--1.0.sql',
+  'ora_btree_gist--1.0--1.1.sql',
   kwargs: contrib_data_args,
 )
 

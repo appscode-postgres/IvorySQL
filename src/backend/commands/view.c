@@ -94,7 +94,8 @@ static const ViewSetting view_settings[] = {
 	{"nls_numeric_characters", ".,", ".,"},
 	{"nls_date_format", "SYYYY-MM-DD HH24:MI:SS", "YYYY-MM-DD"},
 	{"nls_timestamp_format", "SYYYY-MM-DD HH24:MI:SS.FF6", "YYYY-MM-DD HH24:MI:SS.FF6"},
-	{"nls_timestamp_tz_format", "SYYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM", "YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM"},
+	{"nls_timestamp_tz_format", "SYYYY-MM-DD HH24:MI:SS.FF6 TZR", "YYYY-MM-DD HH24:MI:SS.FF6 TZR"},
+	{"ivorysql.iso_datetime_io", "on", "off"},	/* exact, with all time zones */
 	{"nls_length_semantics", "byte", "byte"},
 	{"DateStyle", "ISO, MDY", "ISO, MDY"},
 	{"IntervalStyle", "postgres", "postgres"},

@@ -252,9 +252,9 @@ CREATE VIEW timetz_local_view AS
        f1 AT TIME ZONE INTERVAL '00:00' AS dat_at_int
   FROM TIMETZ_TBL
   ORDER BY f1;
-ERROR:  syntax error at or near "LOCAL"
-LINE 4:        f1 AT LOCAL AS dat_at_local,
-                     ^
+ERROR:  syntax error at or near "AS"
+LINE 6:        f1 AT TIME ZONE INTERVAL '00:00' AS dat_at_int
+                                                ^
 SELECT pg_get_viewdef('timetz_local_view', true);
 ERROR:  current transaction is aborted, commands ignored until end of transaction block
 TABLE timetz_local_view;

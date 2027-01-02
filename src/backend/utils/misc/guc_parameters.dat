@@ -1047,6 +1047,14 @@
   boot_val => 'true',
 },
 
+{ name => 'error_on_overlap_time', type => 'bool', context => 'PGC_USERSET', group => 'COMPAT_ORACLE_OPTIONS',
+  short_desc => 'Compatible Oracle parameter for local times that exist twice in a time zone.',
+  long_desc => 'If this is on, they are an error in TIMESTAMP WITH TIME ZONE. Otherwise, they are the standard time.',
+  flags => 'GUC_NOT_IN_SAMPLE',
+  variable => 'error_on_overlap_time',
+  boot_val => 'false',
+},
+
 { name => 'event_source', type => 'string', context => 'PGC_POSTMASTER', group => 'LOGGING_WHERE',
   short_desc => 'Sets the application name used to identify PostgreSQL messages in the event log.',
   variable => 'event_source',
@@ -1551,6 +1559,14 @@
   boot_val => 'false',
 },
 
+# internal: dblink sets it in a session on another server
+{ name => 'ivorysql.exact_timestamptz', type => 'bool', context => 'PGC_USERSET', group => 'DEVELOPER_OPTIONS',
+  short_desc => 'Writes values of Oracle\'s TIMESTAMP WITH TIME ZONE with offset and region in the default format.',
+  flags => 'GUC_NOT_IN_SAMPLE | GUC_DISALLOW_IN_FILE',
+  variable => 'ora_exact_timestamptz',
+  boot_val => 'false',
+},
+
 { name => 'ivorysql.exact_view_definitions', type => 'bool', context => 'PGC_USERSET', group => 'COMPAT_ORACLE_OPTIONS',
   short_desc => 'The definitions of invalid views have been written by the server.',
   long_desc => 'pg_dump sets this, so that the definition is read with the settings that it was written with.',
@@ -1592,7 +1608,7 @@
 # internal: set while values from or for another server are converted
 { name => 'ivorysql.iso_datetime_io', type => 'enum', context => 'PGC_USERSET', group => 'DEVELOPER_OPTIONS',
   short_desc => 'Lets Oracle\'s types for dates have the ISO format instead of the NLS formats.',
-  flags => 'GUC_NO_SHOW_ALL | GUC_NOT_IN_SAMPLE | GUC_DISALLOW_IN_FILE',
+  flags => 'GUC_NOT_IN_SAMPLE | GUC_DISALLOW_IN_FILE',
   variable => 'iso_datetime_io',
   boot_val => 'ISO_DATETIME_OFF',
   options => 'iso_datetime_io_options',
@@ -2647,7 +2663,7 @@
   short_desc => 'Compatible Oracle NLS parameter for timestamp with time zone type.',
   flags => 'GUC_NOT_IN_SAMPLE',
   variable => 'nls_timestamp_tz_format',
-  boot_val => '"YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM"',
+  boot_val => '"YYYY-MM-DD HH24:MI:SS.FF6 TZR"',
   assign_hook => 'assign_nls_timestamp_tz_format',
 },
 

@@ -664,6 +664,7 @@ CREATE TABLE year_bc (d date DEFAULT DATE '-0001-02-29' CHECK (d > DATE '-4712-0
   l timestamp with local time zone, p pg_catalog.date DEFAULT '0001-06-01 BC');
 INSERT INTO year_bc (t, z, l) VALUES (TIMESTAMP '-0001-06-01 01:02:03.5', TIMESTAMP '-0001-06-01 01:02:03.5 +00:00', TIMESTAMP '-0001-06-01 01:02:03.5');
 INSERT INTO year_bc VALUES (DATE '-4712-01-02', TIMESTAMP '-4712-01-01 00:00:00', NULL, NULL, '4713-01-01 BC');
+INSERT INTO year_bc VALUES (DATE '1850-01-01', TIMESTAMP '1850-01-01 12:00:00', TIMESTAMP '1850-01-01 12:00:00 America/Los_Angeles', NULL, '1850-01-01');
 CREATE VIEW year_bc_view AS SELECT * FROM year_bc WHERE d = DATE '-0001-02-29' AND p < '0001-06-02 BC'::pg_catalog.date;
 
 -- Which tables number their rows: the default, and what differs from it

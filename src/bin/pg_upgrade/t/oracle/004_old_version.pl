@@ -10,6 +10,7 @@
 use strict;
 use warnings FATAL => 'all';
 
+use File::Path qw(rmtree);
 use PostgreSQL::Test::Cluster;
 use PostgreSQL::Test::Utils;
 use Test::More;
@@ -64,6 +65,34 @@ sub create_objects
 		'create objects in the ' . $node->name . ' cluster');
 }
 
+# Older versions had no time zone in TIMESTAMP WITH TIME ZONE.
+sub drop_time_zones
+{
+	my ($node) = @_;
+	my $has_view =
+	  $node->safe_psql('src', q{SELECT to_regclass('app.year_bc_view') IS NOT NULL}) eq 't';
+	$node->safe_psql('src', 'DROP VIEW app.year_bc_view') if $has_view;
+	$node->safe_psql(
+		'src', q{
+DO $$
+DECLARE
+  c record;
+BEGIN
+  FOR c IN SELECT a.attrelid::regclass AS tab, a.attname
+    FROM pg_attribute a JOIN pg_class r ON r.oid = a.attrelid
+    WHERE a.atttypid = 'sys.oratimestamptz'::regtype AND r.relkind IN ('r', 'p')
+      AND r.oid >= 16384 AND NOT a.attisdropped
+  LOOP
+    EXECUTE format('ALTER TABLE %s ALTER %I TYPE sys.oratimestampltz(6)', c.tab, c.attname);
+  END LOOP;
+END $$;
+});
+	$node->safe_psql(
+		'src',
+		q{CREATE VIEW app.year_bc_view AS SELECT * FROM app.year_bc WHERE d = DATE '-0001-02-29'},
+		connect_to_oraport => 1) if $has_view;
+}
+
 # These are the first objects after initdb, so their OIDs are the lowest ones
 # that a user's object can have.
 create_objects($old);
@@ -87,6 +116,8 @@ $old->safe_psql(
 CREATE TYPE ref_person AS OBJECT (id int);
 CREATE TABLE has_ref (r REF ref_person);
 }, connect_to_oraport => 1) if $has_refs;
+my $has_time_zones = $old->safe_psql('template1',
+	q{SELECT typlen FROM pg_type WHERE oid = 'sys.oratimestamptz'::regtype}) ne '8';
 $old->stop;
 
 my @pg_upgrade = (
@@ -102,6 +133,27 @@ my @pg_upgrade = (
 
 # pg_upgrade writes its scripts to the current directory.
 chdir $PostgreSQL::Test::Utils::tmp_check;
+
+if (!$has_time_zones)
+{
+	command_checks_all(
+		[ @pg_upgrade, '--check' ],
+		1,
+		[qr/Your installation contains columns of the type TIMESTAMP WITH TIME ZONE/],
+		[qr/^$/],
+		'--check reports the old format of TIMESTAMP WITH TIME ZONE');
+	my ($list) = glob($new->data_dir
+		  . '/pg_upgrade_output.d/*/tables_using_oratimestamptz.txt');
+	my $tables = defined $list ? slurp_file($list) : '';
+	like($tables, qr/^  app\.year_bc\.z$/m, 'column of this type');
+	unlike($tables, qr/^  sys\./m, 'no tables of the extension');
+	rmtree($new->data_dir . '/pg_upgrade_output.d');
+
+	$old->start;
+	drop_time_zones($old);
+	$old_relations = $old->safe_psql('src', $relations_query);
+	$old->stop;
+}
 
 if (!$fixed_oids)
 {
@@ -147,6 +199,7 @@ $fresh->start;
 	local $ENV{PGOPTIONS} = ($ENV{PGOPTIONS} // '')
 	  . ($has_integer_types ? '' : ' -c ivorysql.integer_types=postgres');
 	create_objects($fresh);
+	drop_time_zones($fresh) if !$has_time_zones;
 }
 is($contents, check_database($fresh),
 	'the objects are as if the new version had made them');
