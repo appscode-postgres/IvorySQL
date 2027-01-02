@@ -39,6 +39,7 @@
 #include "utils/lsyscache.h"
 #include "utils/ora_nls.h"
 #include "utils/ora_number.h"
+#include "utils/ora_timestamptz.h"
 #include "utils/ora_compatible.h"
 #include "utils/ora_raw.h"
 #include "utils/syscache.h"
@@ -390,6 +391,9 @@ coerce_type(ParseState *pstate, Node *node,
 				DateTimeErrorExtra extra;
 				char	bc[] = "bc";
 				int		nbc = 0;
+				int		zone_type = 0;
+				char	*zone_field = NULL;
+				char	*abbrev_field = NULL;
 				size_t	yearlen;
 
 				str = DatumGetCString(con->constvalue);
@@ -412,22 +416,29 @@ coerce_type(ParseState *pstate, Node *node,
 				dterr = ParseDateTime(str, workbuf, sizeof(workbuf),
 									  field, ftype, MAXDATEFIELDS, &nf);
 
-				/*At least the date and time fields*/
-				if (dterr != 0 || nf < 2 || nf > 3)
+				/*
+				 * At least the date and time fields.  There can be a time zone,
+				 * and with a region also its abbreviation.
+				 */
+				if (dterr != 0 || nf < 2 || nf > 4)
 					ereport(ERROR,
 							(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
 							 errmsg("datetime string and format model does not match")));
 
-				/*
-				 * DecodeDateTime() expects BC as another field.  There is room
-				 * for it, as nf is 2 or 3 here.
-				 */
-				field[nf] = bc;
-				ftype[nf] = DTK_STRING;
+				if (nf > 2)
+				{
+					zone_type = ftype[2];
+					zone_field = field[2];
+					abbrev_field = nf > 3 ? field[3] : NULL;
+				}
+
+				/* DecodeDateTime() expects BC as another field */
+				field[2] = bc;
+				ftype[2] = DTK_STRING;
 
 				if (nf == 2 && ftype[0] == DTK_DATE && ftype[1] == DTK_TIME)
 				{
-					dterr = DecodeDateTime(field, ftype, nf + nbc, &dtype, tm, &fsec, &tz, &extra);
+					dterr = DecodeDateTime(field, ftype, 2 + nbc, &dtype, tm, &fsec, &tz, &extra);
 
 					if (dterr != 0)
 						ereport(ERROR,
@@ -456,11 +467,12 @@ coerce_type(ParseState *pstate, Node *node,
 					newcon->location = 2;
 
 				}
-				else if(nf == 3 && ftype[0] == DTK_DATE && ftype[1] == DTK_TIME)
+				else if (nf > 2 && ftype[0] == DTK_DATE && ftype[1] == DTK_TIME)
 				{
 					Type		baseType_tmp;
+					int32		zone;
 
-					dterr = DecodeDateTime(field, ftype, nf + nbc, &dtype, tm, &fsec, &tz, &extra);
+					dterr = DecodeDateTime(field, ftype, 2 + nbc, &dtype, tm, &fsec, &tz, &extra);
 					if (dterr != 0)
 						ereport(ERROR,
 								(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
@@ -472,7 +484,7 @@ coerce_type(ParseState *pstate, Node *node,
 							ereport(ERROR,
 									(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
 									 errmsg("ORA-01841: (full) year must be between -4713 and +9999, and not be 0")));
-						if (tm2timestamp(tm, fsec, &tz, &result) != 0)
+						if (tm2timestamp(tm, fsec, NULL, &result) != 0)
 							ereport(ERROR,
 									(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
 									 errmsg("datetime string and format model does not match")));
@@ -484,13 +496,27 @@ coerce_type(ParseState *pstate, Node *node,
 								 errmsg("datetime string and format model does not match")));
 					}
 
+					if (zone_type != DTK_TZ)
+						zone = ora_tz_parse(zone_field);
+					else if (DecodeTimezone(zone_field, &tz) == 0)
+						zone = -tz; /* positive is west of Greenwich in tz */
+					else
+						ereport(ERROR,
+								(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+								 errmsg("datetime string and format model does not match")));
+					if (abbrev_field != NULL && !ORA_TZ_IS_REGION(zone))
+						ereport(ERROR,
+								(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+								 errmsg("datetime string and format model does not match")));
+
 					baseType_tmp = typeidType(ORATIMESTAMPTZOID);
 					newcon->consttype = ORATIMESTAMPTZOID;
 					newcon->consttypmod = inputTypeMod;
 					newcon->constcollid = typeTypeCollation(baseType_tmp);
 					newcon->constlen = typeLen(baseType_tmp);
 					newcon->constbyval = typeByVal(baseType_tmp);
-					newcon->constvalue = TimestampGetDatum(result);
+					newcon->constvalue =
+						OraTimestampTzGetDatum(ora_timestamptz_from_local(result, zone, abbrev_field, false));
 					newcon->location = 2;
 
 					ReleaseSysCache(baseType_tmp);

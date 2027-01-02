@@ -47,3 +47,16 @@ order, and until then they raise an error that says so.
 A site can have values of its own in the file ora_nls.conf of the data
 directory, which has nearly the same format as ora_names.txt.  See
 src/backend/utils/adt/ora_nls_file.c and the documentation.
+
+Regions of TIMESTAMP WITH TIME ZONE
+===================================
+
+Values of this type have the number of their region: its place in the list of
+src/include/utils/ora_tz_regions.h.  The names are those of the tz database,
+which is in the public domain.  Never remove, move or replace a name there, also
+if the tz database drops it, as the values in existing databases would change.
+
+After an update of src/timezone/data/tzdata.zi this adds the new names at the
+end of the list; with --check it only says whether there are any:
+
+    src/tools/ora_nls/update-ora-tz-regions.pl

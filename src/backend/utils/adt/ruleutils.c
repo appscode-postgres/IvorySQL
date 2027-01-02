@@ -12444,6 +12444,27 @@ get_func_sql_syntax(FuncExpr *expr, deparse_context *context)
 	if (!FUNC_EXPR_FROM_PG_PROC(expr->function_from))
 		return false;
 
+	/* EXTRACT from TIMESTAMP WITH TIME ZONE, see transformOraExtract() */
+	if (compatible_db == ORA_PARSER &&
+		get_func_namespace(funcoid) == PG_SYS_NAMESPACE)
+	{
+		char	   *name = get_func_name(funcoid);
+
+		if (strcmp(name, "_extract_timestamptz") == 0 ||
+			strcmp(name, "_extract_timezone") == 0)
+		{
+			Const	   *con = (Const *) linitial(expr->args);
+
+			Assert(IsA(con, Const) && con->consttype == TEXTOID &&
+				   !con->constisnull);
+			appendStringInfo(buf, "EXTRACT(%s FROM ",
+							 quote_identifier(TextDatumGetCString(con->constvalue)));
+			get_rule_expr((Node *) lsecond(expr->args), context, false);
+			appendStringInfoChar(buf, ')');
+			return true;
+		}
+	}
+
 	switch (funcoid)
 	{
 		case F_TIMEZONE_INTERVAL_TIMESTAMP:

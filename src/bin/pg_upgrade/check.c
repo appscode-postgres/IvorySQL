@@ -308,6 +308,27 @@ static DataTypesUsageChecks data_types_usage_checks[] =
 	},
 
 	/*
+	 * TIMESTAMP WITH TIME ZONE of Oracle mode didn't store the time zone, and
+	 * its values were shorter.
+	 */
+	{
+		.status = gettext_noop("Checking for the old format of Oracle's TIMESTAMP WITH TIME ZONE"),
+		.report_filename = "tables_using_oratimestamptz.txt",
+		.base_query =
+		"SELECT t.oid FROM pg_catalog.pg_type t "
+		" WHERE t.oid = 9512 AND t.typname = 'oratimestamptz'",
+		.report_text =
+		gettext_noop("Your installation contains columns of the type TIMESTAMP WITH TIME ZONE of\n"
+					 "Oracle mode.  Its values now have a time zone of their own, so the storage\n"
+					 "format has changed, and this cluster cannot be upgraded with pg_upgrade.\n"
+					 "You can move the databases with pg_dump and pg_restore instead, or change\n"
+					 "the columns to TIMESTAMP WITH LOCAL TIME ZONE, whose format is still the\n"
+					 "same, and restart the upgrade.\n"),
+		.threshold_version = MANUAL_CHECK,
+		.version_hook = oratimestamptz_check_applicable
+	},
+
+	/*
 	 * The value of a composite type contains the OID of the type, and an array
 	 * that of the type of its elements.  Types that initdb makes in Oracle mode
 	 * got these OIDs from the counter once, so the new cluster can have given
@@ -446,8 +467,8 @@ data_type_check_query(int checknum)
 	/* exclude possible orphaned temp tables */
 					"		n.nspname !~ '^pg_temp_' AND "
 					"		n.nspname !~ '^pg_toast_temp_' AND "
-	/* exclude system catalogs, too */
-					"		n.nspname NOT IN ('pg_catalog', 'information_schema')",
+	/* exclude system catalogs, too, and sys, whose tables aren't transferred */
+					"		n.nspname NOT IN ('pg_catalog', 'information_schema', 'sys')",
 					check->base_query);
 }
 

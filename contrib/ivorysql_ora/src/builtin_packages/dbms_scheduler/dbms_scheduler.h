@@ -26,6 +26,8 @@
 #ifndef DBMS_SCHEDULER_H
 #define DBMS_SCHEDULER_H
 
+#include "access/htup.h"
+#include "access/tupdesc.h"
 #include "datatype/timestamp.h"
 #include "postmaster/bgworker.h"
 
@@ -119,6 +121,8 @@ typedef struct SchedWorkerArgs
  * The _dml/_select variants run with the metadata tables' owner rights;
  * the caller must be connected to SPI.
  */
+extern TimestampTz sched_get_moment(HeapTuple tuple, TupleDesc desc, int col,
+									bool *isnull);
 extern uint64 sched_meta_dml(const char *sql, int nargs, Oid *argtypes,
 							 Datum *values, const char *nulls);
 extern uint64 sched_meta_select(const char *sql, int nargs, Oid *argtypes,

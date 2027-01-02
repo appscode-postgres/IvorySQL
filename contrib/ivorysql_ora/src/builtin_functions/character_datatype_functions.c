@@ -2721,12 +2721,12 @@ ora_ascii(PG_FUNCTION_ARGS)
             break;
 		}
 		case ORATIMESTAMPTZOID: {
-			TimestampTz val = PG_GETARG_TIMESTAMPTZ(0);
-			text       *timestamptz_str;
-			
-			timestamptz_str = ora_timestamp_to_char(val, true,
-													cstring_to_text(nls_timestamp_tz_format),
-													ora_argument_digits(fcinfo), InvalidOid);
+			text	   *timestamptz_str;
+
+			timestamptz_str = ora_timestamptz_to_char(PG_GETARG_ORATIMESTAMPTZ(0),
+													  cstring_to_text(nls_timestamp_tz_format),
+													  ora_argument_digits(fcinfo), true,
+													  InvalidOid);
 			str = timestamptz_str ? text_to_cstring(timestamptz_str) : NULL;
             break;
 		}

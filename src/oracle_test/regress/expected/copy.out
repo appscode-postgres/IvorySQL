@@ -267,11 +267,11 @@ insert into copyjsontest (f1) values
 (E'aaa\rbbb'::text),
 (E'aaa\tbbb'::text);
 copy copyjsontest to stdout json;
-{"id":1,"f1":"line with \" in it: 1","f2":"1997-02-10 17:32:01.000000 -08:00"}
-{"id":2,"f1":"line with ' in it: 2","f2":"1997-02-10 17:32:01.000000 -08:00"}
-{"id":3,"f1":"line with \" in it: 3","f2":"1997-02-10 17:32:01.000000 -08:00"}
-{"id":4,"f1":"line with ' in it: 4","f2":"1997-02-10 17:32:01.000000 -08:00"}
-{"id":5,"f1":"line with \" in it: 5","f2":"1997-02-10 17:32:01.000000 -08:00"}
+{"id":1,"f1":"line with \" in it: 1","f2":"1997-02-10 17:32:01.000000 AMERICA/LOS_ANGELES"}
+{"id":2,"f1":"line with ' in it: 2","f2":"1997-02-10 17:32:01.000000 AMERICA/LOS_ANGELES"}
+{"id":3,"f1":"line with \" in it: 3","f2":"1997-02-10 17:32:01.000000 AMERICA/LOS_ANGELES"}
+{"id":4,"f1":"line with ' in it: 4","f2":"1997-02-10 17:32:01.000000 AMERICA/LOS_ANGELES"}
+{"id":5,"f1":"line with \" in it: 5","f2":"1997-02-10 17:32:01.000000 AMERICA/LOS_ANGELES"}
 {"id":1,"f1":"aaa\"bbb","f2":null}
 {"id":2,"f1":"aaa\\bbb","f2":null}
 {"id":3,"f1":"aaa/bbb","f2":null}
