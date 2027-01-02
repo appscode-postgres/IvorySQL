@@ -641,9 +641,9 @@ exprTypmod(const Node *expr)
 				{
 					const FuncExpr *fexpr = (const FuncExpr *) expr;
 
-					if (fexpr->funcid == F_ORA_NLS_CALL)
+					if (func_expr_proc_oid(fexpr) == F_ORA_NLS_CALL)
 						return exprTypmod(ora_nls_original(unconstify(FuncExpr *, fexpr)));
-					return ora_timestamp_func_typmod(fexpr->funcid, fexpr->args);
+					return ora_timestamp_func_typmod(func_expr_proc_oid(fexpr), fexpr->args);
 				}
 				if (((const FuncExpr *) expr)->funcresulttype == RAWOID &&
 					FUNC_EXPR_FROM_PG_PROC(((const FuncExpr *) expr)->function_from) &&

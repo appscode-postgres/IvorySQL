@@ -10199,8 +10199,8 @@ is_case_test_expr(Node *node)
 
 	/* The conversions between strings and RAW are calls, but implicit, too. */
 	while (node != NULL && IsA(node, FuncExpr) &&
-		   (((FuncExpr *) node)->funcid == F_ORA_CHAR_TO_RAW ||
-			((FuncExpr *) node)->funcid == F_ORA_RAW_TO_CHAR))
+		   (func_expr_proc_oid((FuncExpr *) node) == F_ORA_CHAR_TO_RAW ||
+			func_expr_proc_oid((FuncExpr *) node) == F_ORA_RAW_TO_CHAR))
 		node = strip_implicit_coercions(linitial(((FuncExpr *) node)->args));
 
 	return node != NULL && IsA(node, CaseTestExpr);
@@ -11863,7 +11863,7 @@ looks_like_function(Node *node)
 			 * OVERLAPS and IS xxx NORMALIZED in forms that aren't accepted.
 			 * All of the associated functions must be listed here.
 			 */
-			switch (((FuncExpr *) node)->funcid)
+			switch (func_expr_proc_oid((FuncExpr *) node))
 			{
 					/* AT TIME ZONE: */
 				case F_TIMEZONE_INTERVAL_TIMESTAMP:
@@ -11966,7 +11966,7 @@ get_func_expr(FuncExpr *expr, deparse_context *context,
 			  bool showimplicit)
 {
 	StringInfo	buf = context->buf;
-	Oid			funcoid = expr->funcid;
+	Oid			funcoid = func_expr_proc_oid(expr);
 	Oid			argtypes[FUNC_MAX_ARGS];
 	int			nargs;
 	List	   *args = expr->args;

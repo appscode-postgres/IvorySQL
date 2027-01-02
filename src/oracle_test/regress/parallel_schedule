@@ -416,3 +416,8 @@ test: ora_qual_order
 # Functions of packages in columns, indexes and conditions
 # ----------
 test: ora_package_expr
+
+# ----------
+# Functions of packages whose number is that of a built-in function
+# ----------
+test: ora_package_number

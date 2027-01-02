@@ -755,8 +755,8 @@ OraTruncateToInt8(ParseState *pstate, Node *node)
 	if (type_class(basetype) != ARGCLASS_NUMERIC || is_integer_type(basetype))
 		return node;
 	if (IsA(node, FuncExpr) &&
-		(((FuncExpr *) node)->funcid == F_TRUNC_NUMERIC ||
-		 ((FuncExpr *) node)->funcid == F_TRUNC_FLOAT8))
+		(func_expr_proc_oid((FuncExpr *) node) == F_TRUNC_NUMERIC ||
+		 func_expr_proc_oid((FuncExpr *) node) == F_TRUNC_FLOAT8))
 		return node;
 
 	return convert_to_integer(pstate, node, type, INT8OID, true,
@@ -990,7 +990,7 @@ OraNumberToInteger(Node *node)
 		if (!is_integer_type(exprType(arg)) ||
 			find_coercion_pathway(NUMBEROID, exprType(arg), COERCION_EXPLICIT,
 								  &funcid) != COERCION_PATH_FUNC ||
-			funcid != func->funcid)
+			funcid != func_expr_proc_oid(func))
 			return NULL;
 		return arg;
 	}

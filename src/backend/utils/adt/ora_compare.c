@@ -615,13 +615,14 @@ compare_in_function(FuncExpr *expr, OraCompareContext *context)
 {
 	List	   *args = expr->args;
 	int			nargs = list_length(args);
-	bool		in_sys = get_func_namespace(expr->funcid) == PG_SYS_NAMESPACE;
+	Oid			funcid = func_expr_proc_oid(expr);
+	bool		in_sys = get_func_namespace(funcid) == PG_SYS_NAMESPACE;
 	char	   *name;
 	List	   *strings = NIL;
 
-	if (!in_sys && expr->funcid != F_TRANSLATE)
+	if (!in_sys && funcid != F_TRANSLATE)
 		return (Node *) expr;
-	name = get_func_name(expr->funcid);
+	name = get_func_name(funcid);
 	if (strcmp(name, "instr") != 0 && strcmp(name, "instrb") != 0 &&
 		strcmp(name, "replace") != 0 && strcmp(name, "translate") != 0 &&
 		strcmp(name, "trim") != 0 && strcmp(name, "ltrim") != 0 &&
