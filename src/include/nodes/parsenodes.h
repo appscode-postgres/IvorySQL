@@ -812,6 +812,7 @@ typedef struct ColumnDef
 	ParseLoc	location;		/* parse location, or -1 if none/unknown */
 	bool	is_invisible;		/* column is not included in star expansion?
 						   				(invisible column) */
+	List	   *nested_tables;	/* of ALTER TABLE ADD ... NESTED TABLE */
 } ColumnDef;
 
 /*
@@ -3059,7 +3060,8 @@ typedef struct CreateStmt
 	bool		if_not_exists;	/* just do nothing if it already exists? */
 	bool		with_rowid_seq;
 	bool		is_object;		/* internal: Oracle object type relation */
-	List	   *nested_tables;	/* columns of NESTED TABLE ... STORE AS */
+	List	   *nested_tables;	/* of NESTED TABLE ... STORE AS, see
+								 * checkNestedTables() */
 	List	   *ora_lob_tablespaces;	/* of LOB (...) STORE AS, names */
 } CreateStmt;
 

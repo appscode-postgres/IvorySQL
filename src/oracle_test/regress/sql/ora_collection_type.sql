@@ -61,6 +61,64 @@ CREATE TABLE tab (id NUMBER, n nt DEFAULT nt(0), o obt, v va)
 CREATE TABLE bad (id NUMBER, v va) NESTED TABLE id STORE AS x;
 CREATE TABLE bad (id NUMBER, v va) NESTED TABLE v STORE AS x;
 CREATE TABLE bad (id NUMBER, v va) NESTED TABLE nosuch STORE AS x;
+
+-- NESTED TABLE ... STORE AS for attributes, for nested tables in the elements, and
+-- in other places
+CREATE TYPE deep_item AS OBJECT (k NUMBER, c nt);
+CREATE TYPE deep_items AS TABLE OF deep_item;
+CREATE TYPE deep_obj AS OBJECT (id NUMBER, t nt, m deep_items, v va);
+CREATE TYPE deep_outer AS OBJECT (n NUMBER, o deep_obj);
+CREATE TABLE deep1 (id NUMBER, x deep_obj) NESTED TABLE x.t STORE AS deep1_t
+  NESTED TABLE x.m STORE AS deep1_m (NESTED TABLE c STORE AS deep1_c);
+INSERT INTO deep1 VALUES (1, deep_obj(1, nt(1, 2), deep_items(deep_item(5, nt(3)), deep_item(6, nt())), va('v')));
+SELECT d.id, c.COLUMN_VALUE FROM deep1 d, TABLE(d.x.t) c ORDER BY 1, 2;
+SELECT d.id, m.k, c.COLUMN_VALUE FROM deep1 d, TABLE(d.x.m) m, TABLE(m.c) c;
+CREATE TABLE deep2 (o deep_outer, n nested) NESTED TABLE O.o.T STORE AS deep2_t RETURN AS VALUE
+  NESTED TABLE o.o.m STORE AS deep2_m (NESTED TABLE c STORE AS deep2_c RETURN VALUE) RETURN AS VALUE
+  NESTED TABLE n STORE AS deep2_n (NESTED TABLE COLUMN_VALUE STORE AS deep2_v);
+CREATE TABLE deep3 OF deep_obj NESTED TABLE t STORE AS deep3_t
+  NESTED TABLE m STORE AS deep3_m (TABLESPACE pg_default NESTED TABLE c STORE AS deep3_c);
+CREATE TABLE deep4 (id NUMBER, n nt) PCTFREE 10
+  NESTED TABLE n STORE AS deep4_n PARTITION BY RANGE (id) (PARTITION p1 VALUES LESS THAN (10));
+CREATE TABLE IF NOT EXISTS deep7 (id NUMBER, n nt) TABLESPACE pg_default NESTED TABLE n STORE AS deep7_n PCTFREE 10;
+CREATE TABLE deep5 NESTED TABLE n STORE AS deep5_n AS SELECT 1 AS id, nt(1, 2) AS n FROM dual;
+CREATE TABLE deep6 (id, m) NESTED TABLE m STORE AS deep6_n (NESTED TABLE c STORE AS deep6_c)
+  AS SELECT 1, deep_items() FROM dual WITH NO DATA;
+ALTER TABLE deep6 ADD (x deep_obj, y nt) NESTED TABLE x.t STORE AS deep6_t NESTED TABLE y STORE AS deep6_y
+  NESTED TABLE x.m STORE AS deep6_m (NESTED TABLE c STORE AS deep6_c2);
+ALTER TABLE deep6 ADD z nt NESTED TABLE z STORE AS deep6_z;
+SELECT * FROM deep5;
+SELECT * FROM deep6;
+DROP TABLE deep1, deep2, deep3, deep4, deep5, deep7;
+CREATE TABLE deep8 (n nt) NESTED TABLE n STORE AS s (TABLESPACE nosuch);
+DROP TABLE deep8;
+-- what has no storage table to work on
+CREATE TABLE bad (n deep_items) NESTED TABLE n STORE AS s ((PRIMARY KEY (nested_table_id, k)) ORGANIZATION INDEX COMPRESS);
+CREATE TABLE bad (n deep_items) NESTED TABLE n STORE AS s ((k NOT NULL, UNIQUE (k)) TABLESPACE pg_default);
+CREATE TABLE bad (n nt) NESTED TABLE n STORE AS s RETURN AS LOCATOR;
+CREATE TABLE bad (n nt) NESTED TABLE n STORE AS s RETURN AS other;
+-- each name must be a nested table
+CREATE TABLE bad (x deep_obj) NESTED TABLE x STORE AS s;
+CREATE TABLE bad (x deep_obj) NESTED TABLE x.id STORE AS s;
+CREATE TABLE bad (x deep_obj) NESTED TABLE x.v STORE AS s;
+CREATE TABLE bad (x deep_obj) NESTED TABLE x.nosuch STORE AS s;
+CREATE TABLE bad (x deep_obj) NESTED TABLE x.t.y STORE AS s;
+CREATE TABLE bad (x deep_obj) NESTED TABLE nosuch.t STORE AS s;
+CREATE TABLE bad (x deep_obj) NESTED TABLE x.m STORE AS s (NESTED TABLE k STORE AS s2);
+CREATE TABLE bad (x deep_obj) NESTED TABLE x.m STORE AS s (NESTED TABLE COLUMN_VALUE STORE AS s2);
+CREATE TABLE bad (n nt) NESTED TABLE n STORE AS s (NESTED TABLE COLUMN_VALUE STORE AS s2);
+CREATE TABLE bad (n nt) NESTED TABLE COLUMN_VALUE STORE AS s;
+CREATE TABLE bad OF deep_obj NESTED TABLE v STORE AS s;
+CREATE TABLE bad NESTED TABLE id STORE AS s AS SELECT 1 AS id, nt(1, 2) AS n FROM dual;
+ALTER TABLE deep6 ADD bad NUMBER NESTED TABLE bad STORE AS s;
+ALTER TABLE deep6 ADD (bad nt) NESTED TABLE z STORE AS s;
+CREATE MATERIALIZED VIEW bad NESTED TABLE n STORE AS s AS SELECT nt(1, 2) AS n FROM dual;
+DROP TABLE deep6;
+DROP TYPE deep_outer;
+DROP TYPE deep_obj;
+DROP TYPE deep_items;
+DROP TYPE deep_item;
+
 INSERT INTO tab VALUES (1, nt(1, 2), obt(ob(1, 'x'), ob(2, 'y')), va('v'));
 INSERT INTO tab (id) VALUES (2);
 INSERT INTO tab VALUES (3, NULL, obt(), va());

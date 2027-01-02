@@ -163,6 +163,77 @@ static Const *transformPartitionBoundValue(ParseState *pstate, Node *val,
 										   Oid partCollation);
 
 
+/* Type of an attribute of an object type, or InvalidOid */
+static Oid
+get_attribute_type(Oid typid, const char *name)
+{
+	Oid			relid = get_typ_typrelid(typid);
+	AttrNumber	attnum;
+
+	if (!OidIsValid(relid))
+		return InvalidOid;
+	attnum = get_attnum(relid, name);
+	return attnum > 0 ? get_atttype(relid, attnum) : InvalidOid;
+}
+
+/*
+ * Check one NESTED TABLE ... STORE AS.  typid is the type of the first name, or
+ * InvalidOid if there is none.
+ */
+static void
+checkNestedTable(List *nested, Oid typid)
+{
+	List	   *names = linitial(nested);
+	Oid			elemtype;
+
+	for (int i = 1; i < list_length(names) && OidIsValid(typid); i++)
+		typid = get_attribute_type(typid, strVal(list_nth(names, i)));
+
+	if (!OidIsValid(typid) || get_typcollkind(typid) != TYPCOLL_TABLE)
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("column \"%s\" is not of a nested table type",
+						NameListToString(names))));
+
+	elemtype = get_element_type(getBaseType(typid));
+	foreach_node(List, inner, (List *) lsecond(nested))
+	{
+		char	   *name = strVal(linitial((List *) linitial(inner)));
+		Oid			innertype = get_attribute_type(elemtype, name);
+
+		/* the elements themselves */
+		if (!OidIsValid(innertype) && strcmp(name, "column_value") == 0)
+			innertype = elemtype;
+		checkNestedTable(inner, innertype);
+	}
+}
+
+/*
+ * checkNestedTables
+ *		Check that NESTED TABLE ... STORE AS is only for nested tables.
+ *
+ * Each member of nested is a list of two.  The first one has the name of a column
+ * and maybe of attributes of its object type.  The second one is a list like
+ * nested, for nested tables in the elements; there an attribute takes the place
+ * of the column, or COLUMN_VALUE if the elements have no name.
+ */
+void
+checkNestedTables(ParseState *pstate, List *nested, List *columns)
+{
+	foreach_node(List, item, nested)
+	{
+		char	   *name = strVal(linitial((List *) linitial(item)));
+		Oid			typid = InvalidOid;
+
+		foreach_node(ColumnDef, col, columns)
+		{
+			if (strcmp(col->colname, name) == 0)
+				typid = typenameTypeId(pstate, col->typeName);
+		}
+		checkNestedTable(item, typid);
+	}
+}
+
 /*
  * transformCreateStmt -
  *	  parse analysis for CREATE TABLE
@@ -350,22 +421,7 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 	}
 
 	/* NESTED TABLE ... STORE AS is for columns of such types only */
-	foreach_node(String, colname, stmt->nested_tables)
-	{
-		bool		found = false;
-
-		foreach_node(ColumnDef, col, cxt.columns)
-		{
-			if (strcmp(col->colname, strVal(colname)) == 0 &&
-				get_typcollkind(typenameTypeId(pstate, col->typeName)) == TYPCOLL_TABLE)
-				found = true;
-		}
-		if (!found)
-			ereport(ERROR,
-					(errcode(ERRCODE_WRONG_OBJECT_TYPE),
-					 errmsg("column \"%s\" is not of a nested table type",
-							strVal(colname))));
-	}
+	checkNestedTables(pstate, stmt->nested_tables, cxt.columns);
 
 	/*
 	 * Count the number of compatible identity columns when create table.
@@ -728,6 +784,7 @@ transformColumnDefinition(CreateStmtContext *cxt, ColumnDef *column)
 	Constraint *notnull_constraint = NULL;
 
 	cxt->columns = lappend(cxt->columns, column);
+	checkNestedTables(cxt->pstate, column->nested_tables, list_make1(column));
 
 	/* Check for SERIAL pseudo-types */
 	is_serial = false;

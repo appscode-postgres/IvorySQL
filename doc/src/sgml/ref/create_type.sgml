@@ -581,6 +581,14 @@ SELECT CAST(COLLECT(id ORDER BY id) AS num_list) FROM orders;
     <literal>NESTED TABLE ... STORE AS</literal> is checked but makes no other
     table, and <command>INSERT</command>, <command>UPDATE</command> and
     <command>DELETE</command> can't change <literal>TABLE()</literal>.
+    It can also name a nested table in a column of an object type, as in
+    <literal>NESTED TABLE col.attr STORE AS name</literal>, and, in parentheses at
+    the end, nested tables in the elements, with the name of the attribute or with
+    <literal>COLUMN_VALUE</literal>.  Physical attributes there, like
+    <literal>TABLESPACE</literal>, have no effect.  Constraints for the storage
+    table, such as <literal>((PRIMARY KEY (nested_table_id, id)) ORGANIZATION
+    INDEX)</literal>, are an error, since nothing would enforce them, and so is
+    <literal>RETURN AS LOCATOR</literal>.
     <literal>COLLECT</literal> keeps null values, and returns an empty
     collection if there are no rows.
    </para>
