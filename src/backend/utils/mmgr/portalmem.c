@@ -1912,8 +1912,18 @@ AtResume_Portals(void)
 		Portal		portal = entry->portal;
 		MemoryContext oldcontext;
 
+		/*
+		 * After an error, the loops of routines can't unpin their portals any
+		 * more.  Do it here, because PortalDrop() would raise an error, and
+		 * that would leave us between the two transactions.
+		 */
+		if (portal->portalPinned && portal->borrowed == 0)
+		{
+			portal->portalPinned = false;
+			continue;
+		}
 		if (portal->createSubid != InvalidSubTransactionId ||
-			portal->portalPinned || portal->status != PORTAL_READY)
+			portal->status != PORTAL_READY)
 			continue;
 		portal->name = MemoryContextStrdup(portal->portalContext, portal->name);
 		oldcontext = MemoryContextSwitchTo(TopPortalContext);
