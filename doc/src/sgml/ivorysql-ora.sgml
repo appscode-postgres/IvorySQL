@@ -1958,6 +1958,15 @@ SELECT COUNT(DISTINCT departure) FROM flights;               -- 1
    </listitem>
    <listitem>
     <para>
+     The format element <literal>TZD</literal> shows the abbreviation at that time.
+     This is <literal>GMT</literal> for the region <literal>UTC</literal>, and the
+     offset for regions that have no abbreviation with letters, such as
+     <literal>+0545</literal> for <literal>Asia/Kathmandu</literal>.  It is empty for
+     a value with an offset.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
      A local time that a region doesn't have, because the clocks are set forward,
      is the error <literal>ORA-01878</literal>.  This is also so if a
      <type>DATE</type> or <type>TIMESTAMP</type> is compared with a value of this
@@ -1991,14 +2000,21 @@ SELECT FROM_TZ(TIMESTAMP '2026-07-01 12:00:00', 'Asia/Tokyo') FROM dual;        
    <listitem>
     <para>
      The regions are those of the <acronym>IANA</acronym> time zone database, and
-     their names can be written in any case.  Abbreviations such as
-     <literal>PST</literal> are not regions, unless the database has them as names,
-     as <literal>EST</literal>.  Offsets can be from
+     their names can be written in any case.  In addition, there are four names that
+     only <productname>Oracle</productname> has: <literal>PST</literal> and
+     <literal>CST</literal>, which have the summer time of
+     <literal>America/Los_Angeles</literal> and <literal>America/Chicago</literal>,
+     <literal>US/Pacific-New</literal> and
+     <literal>Canada/East-Saskatchewan</literal>.  If you set one of them with
+     <literal>ALTER SESSION SET TIME_ZONE</literal>, the session has the region with
+     the same rules, and shows that name.  Other abbreviations are not regions,
+     unless the database has them as names, as <literal>EST</literal>, which has no
+     summer time.  Offsets can be from
      <literal>-15:59</literal> to <literal>+15:00</literal>.  The offset of a region
      has no seconds: before 1893, <literal>Europe/Berlin</literal> has
-     <literal>+00:53</literal> and not <literal>+00:53:28</literal>.  The type
-     <type>TIMESTAMP WITH LOCAL TIME ZONE</type> does count these seconds, so for
-     such times it can differ by less than a minute.
+     <literal>+00:53</literal> and not <literal>+00:53:28</literal>.  This also holds for
+     <type>TIMESTAMP WITH LOCAL TIME ZONE</type>, but not for
+     <productname>PostgreSQL</productname>'s own types.
     </para>
    </listitem>
    <listitem>

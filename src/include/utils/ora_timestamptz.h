@@ -73,10 +73,15 @@ extern PGDLLIMPORT bool ora_exact_timestamptz;
 extern int32 ora_tz_parse(const char *name);
 extern int32 ora_tz_find_region(const char *name);
 extern const char *ora_tz_region_name(int32 zone);
+extern const char *ora_tz_rules_name(const char *name);
+extern const char *ora_tz_abbrev(const char *zone, const char *abbrev);
 extern char *ora_tz_name(int32 zone);
 extern int32 ora_tz_of(pg_tz *tz, TimestampTz moment);
 
 /* Conversions */
+extern int	ora_tm_offset(struct pg_tm *tm, pg_tz *tz);
+extern int	ora_timestamp2tm(TimestampTz moment, int *offset, struct pg_tm *tm,
+							 fsec_t *fsec, const char **abbrev, pg_tz *tz);
 extern int	ora_timestamptz_offset(OraTimestampTz value, const char **abbrev);
 extern Timestamp ora_timestamptz_local(OraTimestampTz value);
 extern OraTimestampTz ora_timestamptz_at_session(TimestampTz moment);

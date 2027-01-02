@@ -169,7 +169,7 @@ timestamp2timestamptz(Timestamp timestamp)
 					(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
 					 errmsg("timestamp out of range")));
 
-		tz = DetermineTimeZoneOffset(tm, session_timezone);
+		tz = ora_tm_offset(tm, session_timezone);
 
 		if (tm2timestamp(tm, fsec, &tz, &result) != 0)
 			ereport(ERROR,
@@ -224,7 +224,7 @@ oratimestampltz_in(PG_FUNCTION_ARGS)
 	{
 		ora_do_to_timestamp(cstring_to_text(str), cstring_to_text(nls_timestamp_format), collid, false, &tm, &fsec, NULL, NULL, NULL);
 
-		tz = DetermineTimeZoneOffset(&tm, session_timezone);
+		tz = ora_tm_offset(&tm, session_timezone);
 
 		if (tm2timestamp(&tm, fsec, &tz, &result) != 0)
 			ereport(ERROR,
@@ -277,7 +277,7 @@ oratimestampltz_recv(PG_FUNCTION_ARGS)
 	/* rangecheck: see if timestamptz_out would like it */
 	if (TIMESTAMP_NOT_FINITE(timestamp))
 		 /* ok */ ;
-	else if (timestamp2tm(timestamp, &tz, tm, &fsec, NULL, NULL) != 0)
+	else if (ora_timestamp2tm(timestamp, &tz, tm, &fsec, NULL, session_timezone) != 0)
 		ereport(ERROR,
 				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
 				 errmsg("timestamp out of range")));
@@ -698,7 +698,7 @@ oratimestampltz_oradate(PG_FUNCTION_ARGS)
 		result = timestamp;
 	else
 	{
-		if (timestamp2tm(timestamp, &tz, tm, &fsec, NULL, NULL) != 0)
+		if (ora_timestamp2tm(timestamp, &tz, tm, &fsec, NULL, session_timezone) != 0)
 			ereport(ERROR,
 					(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
 					 errmsg("timestamp out of range")));
@@ -728,7 +728,7 @@ oratimestampltz_oratimestamp(PG_FUNCTION_ARGS)
 		result = timestamp;
 	else
 	{
-		if (timestamp2tm(timestamp, &tz, tm, &fsec, NULL, NULL) != 0)
+		if (ora_timestamp2tm(timestamp, &tz, tm, &fsec, NULL, session_timezone) != 0)
 			ereport(ERROR,
 					(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
 					 errmsg("timestamp out of range")));
@@ -756,7 +756,7 @@ add_days(TimestampTz value, Numeric days, int sign)
 		return value;
 
 	/* without the time zone and the fraction of the seconds */
-	if (timestamp2tm(value, &tz, &tm, &fsec, NULL, NULL) != 0 ||
+	if (ora_timestamp2tm(value, &tz, &tm, &fsec, NULL, session_timezone) != 0 ||
 		tm2timestamp(&tm, 0, NULL, &result) != 0)
 		ereport(ERROR,
 				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),

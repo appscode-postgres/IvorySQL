@@ -409,3 +409,48 @@ RESET error_on_overlap_time;
 CREATE INDEX ON tz_from ((t AT TIME ZONE 'Asia/Tokyo'));
 ALTER SESSION SET TIME_ZONE = 'UTC';
 DROP TABLE tz_from;
+
+-- regions that only Oracle has
+ALTER SESSION SET TIME_ZONE = 'UTC';
+SELECT z.name, to_char(FROM_TZ(TIMESTAMP '2026-01-15 12:00:00', z.name), 'TZR TZD TZH:TZM') AS winter,
+    to_char(FROM_TZ(TIMESTAMP '2026-07-15 12:00:00', z.name), 'TZR TZD TZH:TZM') AS summer
+  FROM (VALUES ('PST'), ('cst'), ('US/Pacific-New'), ('Canada/East-Saskatchewan'), ('EST'), ('MST'), ('HST')) AS z(name) ORDER BY z.name COLLATE "C";
+SELECT TIMESTAMP '2026-07-15 12:00:00 PST' - TIMESTAMP '2026-07-15 12:00:00 America/Los_Angeles' AS pst FROM dual;
+SELECT FROM_TZ(TIMESTAMP '2026-07-15 12:00:00', 'Africa/Doula') FROM dual;
+SELECT TZ_OFFSET('PST') = TZ_OFFSET('America/Los_Angeles') AS same FROM dual;
+ALTER SESSION SET TIME_ZONE = 'pst';
+SELECT SESSIONTIMEZONE FROM dual;
+-- TZD
+ALTER SESSION SET TIME_ZONE = 'UTC';
+CREATE TABLE tz_tzd (id NUMBER, t TIMESTAMP WITH TIME ZONE);
+INSERT INTO tz_tzd VALUES (1, TIMESTAMP '2026-07-15 12:00:00 UTC');
+INSERT INTO tz_tzd VALUES (2, TIMESTAMP '2026-07-15 12:00:00 Asia/Kathmandu');
+INSERT INTO tz_tzd VALUES (3, TIMESTAMP '2026-07-15 12:00:00 America/Sao_Paulo');
+INSERT INTO tz_tzd VALUES (4, TIMESTAMP '2026-07-15 12:00:00 +05:45');
+INSERT INTO tz_tzd VALUES (5, TIMESTAMP '2026-07-15 12:00:00 Europe/London');
+SELECT id, to_char(t, 'TZR') AS tzr, to_char(t, 'TZD') AS tzd FROM tz_tzd ORDER BY id;
+SELECT to_char(CAST(t AS TIMESTAMP WITH LOCAL TIME ZONE), 'TZD') FROM tz_tzd WHERE id = 1;
+SELECT z.zone, to_char(FROM_TZ(TIMESTAMP '2026-07-15 12:00:00', z.zone), 'TZD') AS tzd,
+    EXTRACT(TIMEZONE_ABBR FROM FROM_TZ(TIMESTAMP '2026-07-15 12:00:00', z.zone)) AS abbreviation,
+    EXTRACT(TIMEZONE_REGION FROM FROM_TZ(TIMESTAMP '2026-07-15 12:00:00', z.zone)) AS region
+  FROM (VALUES ('UTC'), ('Etc/UTC'), ('GMT'), ('Asia/Kathmandu'), ('America/Sao_Paulo'), ('Europe/Berlin'), ('+05:45')) AS z(zone);
+ALTER SESSION SET TIME_ZONE = 'Etc/UTC';
+SELECT to_char(CAST(t AS TIMESTAMP WITH LOCAL TIME ZONE), 'TZD') FROM tz_tzd WHERE id = 1;
+ALTER SESSION SET TIME_ZONE = 'UTC';
+-- what it shows can be read again
+SELECT id, TO_TIMESTAMP_TZ(to_char(t, 'YYYY-MM-DD HH24:MI:SS TZR TZD'), 'YYYY-MM-DD HH24:MI:SS TZR TZD') - t AS difference
+  FROM tz_tzd WHERE id <> 4 ORDER BY id;
+SELECT TIMESTAMP '2026-07-15 12:00:00 UTC GMT' AS a, TIMESTAMP '2026-07-15 12:00:00 UTC UTC' AS b FROM dual;
+SELECT TIMESTAMP '2026-07-15 12:00:00 Asia/Kathmandu +0530' FROM dual;
+DROP TABLE tz_tzd;
+-- whole minutes for the time zone of the session
+ALTER SESSION SET TIME_ZONE = 'Europe/Berlin';
+CREATE TABLE tz_local (l TIMESTAMP WITH LOCAL TIME ZONE, t TIMESTAMP WITH TIME ZONE);
+INSERT INTO tz_local VALUES (TIMESTAMP '1850-01-01 12:00:00', TIMESTAMP '1850-01-01 12:00:00');
+INSERT INTO tz_local VALUES (TO_TIMESTAMP('1850-01-01 12:00:00', 'YYYY-MM-DD HH24:MI:SS'), DATE '1850-01-01' + 0.5);
+SELECT l = t AS same, l = TIMESTAMP '1850-01-01 12:00:00' AS same2, to_char(l, 'YYYY-MM-DD HH24:MI:SS TZH:TZM') AS l,
+    CAST(l AS DATE) = DATE '1850-01-01' + 0.5 AS d, to_char(CAST(l AS TIMESTAMP), 'HH24:MI:SS') AS ts,
+    to_char(sys_extract_utc(l), 'HH24:MI:SS') AS utc FROM tz_local;
+ALTER SESSION SET TIME_ZONE = 'UTC';
+SELECT to_char(l, 'YYYY-MM-DD HH24:MI:SS') AS l FROM tz_local;
+DROP TABLE tz_local;
