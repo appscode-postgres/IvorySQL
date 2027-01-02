@@ -198,6 +198,9 @@ typedef struct
 #define REG_FAKE	010000		/* none of your business :-) */
 #define REG_PROGRESS	020000	/* none of your business :-) */
 #define REG_NLDOT	040000		/* \n doesn't match . */
+#define REG_BYCODE	0100000		/* letters are equal only if their codes are,
+								 * also if the collation stands for a sort
+								 * order of Oracle */
 
 
 

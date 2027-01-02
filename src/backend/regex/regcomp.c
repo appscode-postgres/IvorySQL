@@ -273,6 +273,8 @@ static struct cvec *cclasscvec(struct vars *v, enum char_classes cclasscode,
 							   int cases);
 static int	cclass_column_index(struct colormap *cm, chr c);
 static struct cvec *allcases(struct vars *v, chr c);
+static struct cvec *sortcvec(struct vars *v, chr a, chr b, int cases);
+static int	class_cases(struct vars *v);
 static int	cmp(const chr *x, const chr *y, size_t len);
 static int	casecmp(const chr *x, const chr *y, size_t len);
 
@@ -401,6 +403,7 @@ pg_regcomp(regex_t *re,
 
 	/* Initialize locale-dependent support */
 	pg_set_regex_collation(collation);
+	flags = pg_set_regex_sort_options(flags);
 
 	/* initial setup (after which freev() is callable) */
 	v->re = re;
@@ -1502,7 +1505,7 @@ charclass(struct vars *v,
 
 	/* obtain possibly-cached cvec for char class */
 	NOTE(REG_ULOCALE);
-	cv = cclasscvec(v, cls, (v->cflags & REG_ICASE));
+	cv = cclasscvec(v, cls, class_cases(v));
 	NOERR();
 
 	/* build the arcs; this may cause color splitting */
@@ -1531,7 +1534,7 @@ charclasscomplement(struct vars *v,
 
 	/* obtain possibly-cached cvec for char class */
 	NOTE(REG_ULOCALE);
-	cv = cclasscvec(v, cls, (v->cflags & REG_ICASE));
+	cv = cclasscvec(v, cls, class_cases(v));
 	NOERR();
 
 	/* build arcs for char class; this may cause color splitting */
@@ -2006,7 +2009,7 @@ wordchrs(struct vars *v)
 
 	/* obtain possibly-cached cvec for \w characters */
 	NOTE(REG_ULOCALE);
-	cv = cclasscvec(v, CC_WORD, (v->cflags & REG_ICASE));
+	cv = cclasscvec(v, CC_WORD, class_cases(v));
 	NOERR();
 
 	/* build the arcs; this may cause color splitting */

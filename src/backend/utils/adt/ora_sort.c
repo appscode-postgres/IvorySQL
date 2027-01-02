@@ -954,6 +954,26 @@ sort_recursion(SetOperationStmt *sos, OraSort sort)
 	sos->oraRecursion = recursion;
 }
 
+/*
+ * The functions for regular expressions follow NLS_SORT with each value of
+ * NLS_COMP.  They get the sort as their collation, see pg_set_regex_collation().
+ */
+void
+ora_sort_regexp(FuncExpr *expr, OraSort sort)
+{
+	char	   *name;
+
+	if (expr->inputcollid != DEFAULT_COLLATION_OID ||
+		get_func_namespace(expr->funcid) != PG_SYS_NAMESPACE)
+		return;
+	name = get_func_name(expr->funcid);
+	if (name == NULL || strncmp(name, "regexp_", 7) != 0)
+		return;
+	expr->inputcollid = ora_sort_collation(sort);
+	if (!OidIsValid(expr->inputcollid))
+		ora_old_extension();
+}
+
 /* Find equal strings by their keys, in place of the string itself */
 static SortGroupClause *
 group_in_place(SortGroupClause *clause, TargetEntry *tle, OraSort sort)

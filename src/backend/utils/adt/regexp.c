@@ -481,6 +481,11 @@ ora_parse_re_flags(pg_re_flags *flags, text *opts)
 				flags->cflags &= ~REG_NLDOT;
 			else if (opt_p[i] == 'm')
 				flags->cflags |= REG_NLANCH;
+			/* The last one of c and i applies; c also makes accents count */
+			else if (opt_p[i] == 'c')
+				flags->cflags |= REG_BYCODE;
+			else if (opt_p[i] == 'i')
+				flags->cflags &= ~REG_BYCODE;
 		}
 	}
 }

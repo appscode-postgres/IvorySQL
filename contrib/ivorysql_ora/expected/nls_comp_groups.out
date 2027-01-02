@@ -477,11 +477,8 @@ SELECT MAX(n) AS n2 FROM (SELECT COUNT(*) OVER (PARTITION BY s) AS n FROM regres
   2
 (1 row)
 
--- functions for regular expressions aren't supported, nor is DISTINCT ON
+-- DISTINCT ON and LOBs aren't supported
 ALTER SESSION SET NLS_SORT = BINARY_CI;
-SELECT COUNT(*) FROM regress_group WHERE REGEXP_LIKE(name, 'a');
-ERROR:  REGEXP_LIKE is not supported with NLS_COMP = LINGUISTIC and this NLS_SORT
-HINT:  Use ALTER SESSION SET NLS_COMP = BINARY, or the function NLSSORT.
 SELECT DISTINCT ON (name) name, id FROM regress_group ORDER BY name, id;
 ERROR:  DISTINCT ON is not supported with NLS_COMP = LINGUISTIC and this NLS_SORT
 HINT:  Use ALTER SESSION SET NLS_COMP = BINARY, or the function NLSSORT.
