@@ -112,7 +112,7 @@ ivorysql_ora_sql_dependencies = {
 foreach version, dependencies : ivorysql_ora_sql_dependencies
   custom_target('ivorysql_ora--' + version + '.sql',
     output: 'ivorysql_ora--' + version + '.sql',
-    command: [perl, '../contrib/ivorysql_ora/gensql.pl', 'meson', version],
+    command: [perl, files('gensql.pl'), 'meson', version],
     depend_files: dependencies,
     capture: true,
     install: true,
