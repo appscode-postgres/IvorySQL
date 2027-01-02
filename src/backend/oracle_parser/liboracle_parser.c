@@ -1080,6 +1080,19 @@ ora_base_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 	return token;
 }
 
+/* Does the source have this word here?  It can be a keyword or not. */
+static bool
+is_word(const char *source, const char *word)
+{
+	size_t		len = strlen(word);
+	unsigned char next;
+
+	if (pg_strncasecmp(source, word, len) != 0)
+		return false;
+	next = source[len];
+	return !isalnum(next) && next != '_' && next != '$' && next != '#' && !IS_HIGHBIT_SET(next);
+}
+
 static int
 ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 {
@@ -1595,6 +1608,13 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 									   yyextra->core_yy_extra.scanbuf + *llocp + 4, "MONTH"))
 				return YEAR_LA;
 			return cur_token;
+		case OUTER_P:
+			/* LEFT OUTER JOIN */
+			if (yyextra->prev_token == LEFT || yyextra->prev_token == RIGHT ||
+				yyextra->prev_token == FULL)
+				return cur_token;
+			cur_token_length = 5;
+			break;
 		case KEEP:
 			/* only f(...) KEEP is of interest */
 			if (yyextra->prev_token != ')')
@@ -1789,6 +1809,19 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 				if (next_token == OVER || next_token == RESPECT_P ||
 					next_token == IGNORE_P)
 					cur_token = FROM_LA;
+			}
+			break;
+
+		case OUTER_P:
+
+			/*
+			 * Otherwise it's only a keyword in OUTER APPLY.  ALL_JAVA_CLASSES has
+			 * a column with this name, which drivers select.
+			 */
+			if (!is_word(yyextra->core_yy_extra.scanbuf + aux1.lloc, "apply"))
+			{
+				lvalp->core_yystype.str = pstrdup("outer");
+				cur_token = IDENT;
 			}
 			break;
 
