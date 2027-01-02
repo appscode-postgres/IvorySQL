@@ -4,7 +4,8 @@
  *	  The regions of TIMESTAMP WITH TIME ZONE
  *
  * The names are those of the tz database (https://www.iana.org/time-zones),
- * which is in the public domain.
+ * which is in the public domain.  Some at the end are only in Oracle's list of
+ * regions, see region_aliases in ora_timestamptz.c.
  *
  * Values on disk have the place of the region in this list.  So never remove,
  * move or replace a name, and only add new ones at the end.  Do that with
@@ -613,3 +614,7 @@
 	"W-SU",
 	"WET",
 	"Zulu",
+	"PST",
+	"CST",
+	"US/Pacific-New",
+	"Canada/East-Saskatchewan",

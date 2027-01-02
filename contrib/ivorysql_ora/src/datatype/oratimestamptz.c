@@ -619,9 +619,12 @@ ora_extract_timezone(PG_FUNCTION_ARGS)
 		result = ORA_TZ_IS_REGION(value.zone) ? ora_tz_region_name(value.zone) : "UNKNOWN";
 	else
 	{
+		/* the offset if the region has no letters, as TZD in TO_CHAR */
 		(void) ora_timestamptz_offset(value, &result);
-		if (result == NULL || !isalpha((unsigned char) *result))
+		if (!ORA_TZ_IS_REGION(value.zone) || result == NULL)
 			result = "UNK";
+		else
+			result = ora_tz_abbrev(ora_tz_region_name(value.zone), result);
 	}
 	PG_RETURN_TEXT_P(cstring_to_text(result));
 }

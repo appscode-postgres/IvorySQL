@@ -39,6 +39,7 @@
 #include "utils/guc.h"
 #include "utils/guc_hooks.h"
 #include "utils/ora_nls.h"
+#include "utils/ora_timestamptz.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
 
@@ -203,6 +204,9 @@ set_time_zone(const char *value)
 							negative ? '+' : '-', minutes / 60, minutes % 60));
 		return;
 	}
+
+	/* The server doesn't know some names of Oracle, but their rules */
+	value = ora_tz_rules_name(value);
 
 	/* Regions with digits are few; everything else with digits is POSIX */
 	if (strpbrk(value, "<>,") != NULL)

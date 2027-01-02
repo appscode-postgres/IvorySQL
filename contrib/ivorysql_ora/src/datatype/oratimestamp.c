@@ -251,7 +251,7 @@ timestamp2timestamptz(Timestamp timestamp)
 					(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
 					 errmsg("timestamp out of range")));
 
-		tz = DetermineTimeZoneOffset(tm, session_timezone);
+		tz = ora_tm_offset(tm, session_timezone);
 
 		if (tm2timestamp(tm, fsec, &tz, &result) != 0)
 			ereport(ERROR,
@@ -853,7 +853,7 @@ oradate_mi_oratimestampltz(PG_FUNCTION_ARGS)
 				 errmsg("cannot subtract infinite timestamps")));
 	else
 	{
-		if (timestamp2tm(dt2, &tz, tm, &fsec, NULL, NULL) != 0)
+		if (ora_timestamp2tm(dt2, &tz, tm, &fsec, NULL, session_timezone) != 0)
 			ereport(ERROR,
 					(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
 					 errmsg("timestamp out of range")));
@@ -900,7 +900,7 @@ oratimestampltz_mi_oradate(PG_FUNCTION_ARGS)
 				 errmsg("cannot subtract infinite timestamps")));
 	else
 	{
-		if (timestamp2tm(dt1, &tz, tm, &fsec, NULL, NULL) != 0)
+		if (ora_timestamp2tm(dt1, &tz, tm, &fsec, NULL, session_timezone) != 0)
 			ereport(ERROR,
 					(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
 					 errmsg("timestamp out of range")));
@@ -1224,7 +1224,7 @@ oratimestampltz_pl_interval(PG_FUNCTION_ARGS)
 					   *tm = &tt;
 			fsec_t		fsec;
 
-			if (timestamp2tm(timestamp, &tz, tm, &fsec, NULL, NULL) != 0)
+			if (ora_timestamp2tm(timestamp, &tz, tm, &fsec, NULL, session_timezone) != 0)
 				ereport(ERROR,
 						(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
 						 errmsg("timestamp out of range")));
@@ -1247,7 +1247,7 @@ oratimestampltz_pl_interval(PG_FUNCTION_ARGS)
 						(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
 						 errmsg("datetime not valid for month specified")));
 
-			tz = DetermineTimeZoneOffset(tm, session_timezone);
+			tz = ora_tm_offset(tm, session_timezone);
 
 			if (tm2timestamp(tm, fsec, &tz, &timestamp) != 0)
 				ereport(ERROR,
@@ -1262,7 +1262,7 @@ oratimestampltz_pl_interval(PG_FUNCTION_ARGS)
 			fsec_t		fsec;
 			int			julian;
 
-			if (timestamp2tm(timestamp, &tz, tm, &fsec, NULL, NULL) != 0)
+			if (ora_timestamp2tm(timestamp, &tz, tm, &fsec, NULL, session_timezone) != 0)
 				ereport(ERROR,
 						(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
 						 errmsg("timestamp out of range")));
@@ -1271,7 +1271,7 @@ oratimestampltz_pl_interval(PG_FUNCTION_ARGS)
 			julian = date2j(tm->tm_year, tm->tm_mon, tm->tm_mday) + span->day;
 			j2date(julian, &tm->tm_year, &tm->tm_mon, &tm->tm_mday);
 
-			tz = DetermineTimeZoneOffset(tm, session_timezone);
+			tz = ora_tm_offset(tm, session_timezone);
 
 			if (tm2timestamp(tm, fsec, &tz, &timestamp) != 0)
 				ereport(ERROR,

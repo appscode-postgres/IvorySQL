@@ -94,6 +94,28 @@ ora_tz_find_region(const char *name)
 	return -1;
 }
 
+/*
+ * Regions that Oracle's documentation lists, but the tz database doesn't have,
+ * and those with the same rules.  The last two were links to these in former
+ * versions of the tz database.
+ */
+static const char *const region_aliases[][2] = {
+	{"PST", "America/Los_Angeles"},
+	{"CST", "America/Chicago"},
+	{"US/Pacific-New", "America/Los_Angeles"},
+	{"Canada/East-Saskatchewan", "America/Regina"},
+};
+
+/* The name of the region in the tz database that has the rules of a region */
+const char *
+ora_tz_rules_name(const char *name)
+{
+	for (int i = 0; i < lengthof(region_aliases); i++)
+		if (pg_strcasecmp(name, region_aliases[i][0]) == 0)
+			return region_aliases[i][1];
+	return name;
+}
+
 const char *
 ora_tz_region_name(int32 zone)
 {
@@ -118,7 +140,7 @@ region_rules(int32 zone, bool missing_ok)
 
 	if (region_data[number] == NULL)
 	{
-		pg_tz	   *tz = pg_tzset(name);
+		pg_tz	   *tz = pg_tzset(ora_tz_rules_name(name));
 
 		if (tz != NULL && !pg_tz_acceptable(tz))
 			tz = NULL;
@@ -280,6 +302,59 @@ OraTimestampTzGetDatum(OraTimestampTz value)
  * ----------
  */
 
+/*
+ * DetermineTimeZoneOffset() and timestamp2tm() with whole minutes, see
+ * offset_at().  They are for TIMESTAMP WITH LOCAL TIME ZONE, so the time zone is
+ * that of the session, and the offset is positive west of Greenwich.
+ */
+int
+ora_tm_offset(struct pg_tm *tm, pg_tz *tz)
+{
+	return DetermineTimeZoneOffset(tm, tz) / SECS_PER_MINUTE * SECS_PER_MINUTE;
+}
+
+int
+ora_timestamp2tm(TimestampTz moment, int *offset, struct pg_tm *tm,
+				 fsec_t *fsec, const char **abbrev, pg_tz *tz)
+{
+	if (timestamp2tm(moment, offset, tm, fsec, abbrev, tz) != 0)
+		return -1;
+	if (*offset % SECS_PER_MINUTE != 0)
+	{
+		int			isdst = tm->tm_isdst;
+		const char *zone = tm->tm_zone;
+
+		*offset = *offset / SECS_PER_MINUTE * SECS_PER_MINUTE;
+		if (timestamp2tm(moment - *offset * USECS_PER_SEC, NULL, tm, fsec, NULL, NULL) != 0)
+			return -1;
+		tm->tm_isdst = isdst;
+		tm->tm_gmtoff = -*offset;
+		tm->tm_zone = zone;
+	}
+	return 0;
+}
+
+/*
+ * Is this the abbreviation of a time zone?  Oracle has GMT for that of the
+ * region UTC.
+ */
+static bool
+is_abbreviation(const char *str, const char *abbrev)
+{
+	return pg_strcasecmp(str, abbrev) == 0 ||
+		(strcmp(abbrev, "UTC") == 0 && pg_strcasecmp(str, "GMT") == 0);
+}
+
+/*
+ * The abbreviation as TZD and TIMEZONE_ABBR show it, but for the case.  Only the
+ * region UTC has GMT, and not others with the same rules, such as Etc/UTC.
+ */
+const char *
+ora_tz_abbrev(const char *zone, const char *abbrev)
+{
+	return pg_strcasecmp(zone, "UTC") == 0 ? "GMT" : abbrev;
+}
+
 /* The offset of a value, and the abbreviation if it has a region, else NULL */
 int
 ora_timestamptz_offset(OraTimestampTz value, const char **abbrev)
@@ -349,9 +424,9 @@ local_to_moment(Timestamp local, pg_tz *tz, const char *abbrev, bool check_overl
 						   pg_get_timezone_name(tz))));
 	if (!valid[0] || !valid[1] || moment[0] == moment[1])
 		choice = valid[0] ? 0 : 1;
-	else if (abbrev != NULL && pg_strcasecmp(abbrev, name[0]) == 0)
+	else if (abbrev != NULL && is_abbreviation(abbrev, name[0]))
 		return moment[0];
-	else if (abbrev != NULL && pg_strcasecmp(abbrev, name[1]) == 0)
+	else if (abbrev != NULL && is_abbreviation(abbrev, name[1]))
 		return moment[1];
 	else if (abbrev == NULL && check_overlap && error_on_overlap_time)
 		ereport(ERROR,
@@ -362,7 +437,7 @@ local_to_moment(Timestamp local, pg_tz *tz, const char *abbrev, bool check_overl
 	else
 		choice = 1;				/* the standard time is the second one */
 
-	if (abbrev != NULL && pg_strcasecmp(abbrev, name[choice]) != 0)
+	if (abbrev != NULL && !is_abbreviation(abbrev, name[choice]))
 		ereport(ERROR,
 				(ora_errcode(1857),
 				 errmsg("ORA-01857: not a valid time zone"),

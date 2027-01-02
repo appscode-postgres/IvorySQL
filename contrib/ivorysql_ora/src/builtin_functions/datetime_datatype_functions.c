@@ -42,6 +42,7 @@
 #include "utils/formatting.h"
 #include "utils/guc.h"
 #include "utils/numeric.h"
+#include "utils/ora_timestamptz.h"
 #include "utils/snapmgr.h"
 #include "access/xact.h"
 #include "utils/ora_nls.h"
@@ -1386,7 +1387,7 @@ ora_make_timezone(char **newval)
 		/*
 		 * Otherwise assume it is a timezone name, and try to load it.
 		 */
-		new_tz = pg_tzset(*newval);
+		new_tz = pg_tzset(ora_tz_rules_name(*newval));
 		if (!new_tz)
 		{
 			/* Doesn't seem to be any great value in errdetail here */

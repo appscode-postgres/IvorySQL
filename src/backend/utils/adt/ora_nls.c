@@ -64,6 +64,7 @@
 #include "utils/memutils.h"
 #include "utils/ora_compatible.h"
 #include "utils/ora_nls.h"
+#include "utils/ora_timestamptz.h"
 #include "utils/plancache.h"
 #include "utils/syscache.h"
 #include "utils/timestamp.h"
@@ -1323,7 +1324,7 @@ ora_iso_timestamp_in(const char *str, Oid type)
 
 	if (type == ORATIMESTAMPLTZOID && strpbrk(str + digits + 4, "+-") == NULL)
 	{
-		int			tz = DetermineTimeZoneOffset(&tm, iso_time_zone());
+		int			tz = ora_tm_offset(&tm, iso_time_zone());
 
 		if (tm2timestamp(&tm, fsec, &tz, &result) != 0)
 			ereport(ERROR,
@@ -1361,7 +1362,8 @@ ora_iso_timestamp_out(Timestamp timestamp, Oid type)
 
 	if (type == ORATIMESTAMPLTZOID)
 		zone = iso_time_zone();
-	if (timestamp2tm(timestamp, zone ? &tz : NULL, &tm, &fsec, NULL, zone) != 0)
+	if ((zone ? ora_timestamp2tm(timestamp, &tz, &tm, &fsec, NULL, zone) :
+		 timestamp2tm(timestamp, NULL, &tm, &fsec, NULL, NULL)) != 0)
 		ereport(ERROR,
 				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
 				 errmsg("timestamp out of range")));

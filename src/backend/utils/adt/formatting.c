@@ -526,6 +526,7 @@ do { \
 	tmtcTzn(_X) = NULL; \
 	(_X)->fsec_digits = MAX_TIMESTAMP_PRECISION; \
 	(_X)->region = NULL; \
+	(_X)->region_abbrev = NULL; \
 	(_X)->ora_type = false; \
 } while(0)
 
@@ -3952,11 +3953,14 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 				s += strlen(s);
 				break;
 			case DCH_TZD:
-				/* nothing if the time zone is an offset */
+				/*
+				 * Nothing if the time zone is an offset.  The abbreviation of
+				 * a region without letters is its offset, such as +0545.
+				 */
 				INVALID_FOR_INTERVAL;
-				if (tmtcTzn(in) && isalpha((unsigned char) *tmtcTzn(in)))
+				if (in->region_abbrev || (tmtcTzn(in) && isalpha((unsigned char) *tmtcTzn(in))))
 				{
-					strcpy(s, asc_toupper_z(tmtcTzn(in)));
+					strcpy(s, asc_toupper_z(in->region_abbrev ? in->region_abbrev : tmtcTzn(in)));
 					s += strlen(s);
 				}
 				break;
@@ -5099,6 +5103,16 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 			case DCH_TZD:
 				{
 					size_t		abbrevlen = strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
+
+					/*
+					 * Or the offset that TO_CHAR writes, such as +0545.  As
+					 * with TZH, the sign may have been taken for a separator.
+					 */
+					if (extra_skip > 0 && isdigit((unsigned char) *s) &&
+						(*(s - 1) == '+' || *(s - 1) == '-'))
+						s--;
+					if (abbrevlen == 0 && (*s == '+' || *s == '-'))
+						abbrevlen = 1 + strspn(s + 1, "0123456789");
 
 					if (abbrevlen == 0)
 						ereport(ERROR,
@@ -6263,8 +6277,8 @@ ora_timestamp_to_char(int64 value, bool tz, const text *fmt, int digits, Oid col
 	ORA_ZERO_tmtc(&tmtc);
 	tmtc.fsec_digits = digits;
 
-	if (timestamp2tm(value, tz ? &offset : NULL, &tt, &tmtcFsec(&tmtc),
-					 tz ? &tmtcTzn(&tmtc) : NULL, NULL) != 0)
+	if ((tz ? ora_timestamp2tm(value, &offset, &tt, &tmtcFsec(&tmtc), &tmtcTzn(&tmtc), session_timezone) :
+		 timestamp2tm(value, NULL, &tt, &tmtcFsec(&tmtc), NULL, NULL)) != 0)
 		ereport(ERROR,
 				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
 				 errmsg("timestamp out of range")));
@@ -6273,7 +6287,10 @@ ora_timestamp_to_char(int64 value, bool tz, const text *fmt, int digits, Oid col
 		int32		zone = ora_tz_of(session_timezone, value);
 
 		if (ORA_TZ_IS_REGION(zone))
+		{
 			tmtc.region = region_in_capitals(zone);
+			tmtc.region_abbrev = ora_tz_abbrev(tmtc.region, tmtcTzn(&tmtc));
+		}
 	}
 	return ora_tm_to_char(&tmtc, &tt, fmt, collid);
 }
@@ -6316,8 +6333,12 @@ ora_timestamptz_to_char(OraTimestampTz value, const text *fmt, int digits,
 								  tt.tm_gmtoff >= 0 ? '+' : '-',
 								  abs((int) tt.tm_gmtoff) / SECS_PER_HOUR, minutes);
 	}
-	if (ORA_TZ_IS_REGION(value.zone) && show_region)
-		tmtc.region = region_in_capitals(value.zone);
+	if (ORA_TZ_IS_REGION(value.zone))
+	{
+		tmtc.region_abbrev = ora_tz_abbrev(ora_tz_region_name(value.zone), tmtcTzn(&tmtc));
+		if (show_region)
+			tmtc.region = region_in_capitals(value.zone);
+	}
 	return ora_tm_to_char(&tmtc, &tt, fmt, collid);
 }
 

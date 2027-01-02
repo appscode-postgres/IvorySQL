@@ -57,6 +57,7 @@ typedef struct TmToChar
 	bool		ora_type;		/* a value of a type of Oracle? */
 	int			era;			/* of a calendar of Oracle, from 0 */
 	int			day;			/* as date2j() gives it, only with a calendar */
+	const char *region_abbrev;	/* its abbreviation for TZD */
 } TmToChar;
 
 #define tmtcTm(_X)	(&(_X)->tm)
@@ -84,6 +85,7 @@ do { \
 	tmtcTzn(_X) = NULL; \
 	(_X)->fsec_digits = MAX_TIMESTAMP_PRECISION; \
 	(_X)->region = NULL; \
+	(_X)->region_abbrev = NULL; \
 	(_X)->ora_type = false; \
 } while(0)
 
