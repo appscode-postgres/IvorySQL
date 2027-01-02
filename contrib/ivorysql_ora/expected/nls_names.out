@@ -234,20 +234,37 @@ NOTICE:  identifier "äöüäöüäöüäöüäöüäöüäöüäöüäöüäö�
 
 DROP TABLE äöüäöüäöüäöüäöüäöüäöüäöüäöüäöüäöüäöü;
 NOTICE:  identifier "äöüäöüäöüäöüäöüäöüäöüäöüäöüäöüäöüäöü" will be truncated to "äöüäöüäöüäöüäöüäöüäöüäöüäöüäöüä"
--- psql
-\dt GRÖß*
-          List of tables
- Schema |  Name  | Type  | Owner  
---------+--------+-------+--------
- public | größen | table | ubuntu
+SELECT nspname, relname, relkind FROM pg_class c JOIN pg_namespace n ON n.oid = relnamespace
+  WHERE relname LIKE 'grö%' AND relkind = 'r' ORDER BY 1, 2;
+ nspname | relname | relkind 
+---------+---------+---------
+ public  | größen  | r
 (1 row)
 
-\dt "größen"
-          List of tables
- Schema |  Name  | Type  | Owner  
---------+--------+-------+--------
- public | größen | table | ubuntu
-(1 row)
+-- psql
+\d GRÖß??
+                 Table "public.größen"
+ Column |     Type     | Collation | Nullable | Default 
+--------+--------------+-----------+----------+---------
+ größe  | number       |           |          | 
+ Straße | number       |           |          | 
+ çİğ    | number       |           |          | 
+ ёлка   | varchar2(20) |           |          | 
+ οδοσ   | number       |           |          | 
+Triggers:
+    "PRÜFE" BEFORE UPDATE ON "GRÖßEN" FOR EACH ROW BEGIN ... END
+
+\d "größen"
+                 Table "public.größen"
+ Column |     Type     | Collation | Nullable | Default 
+--------+--------------+-----------+----------+---------
+ größe  | number       |           |          | 
+ Straße | number       |           |          | 
+ çİğ    | number       |           |          | 
+ ёлка   | varchar2(20) |           |          | 
+ οδοσ   | number       |           |          | 
+Triggers:
+    "PRÜFE" BEFORE UPDATE ON "GRÖßEN" FOR EACH ROW BEGIN ... END
 
 \d größen
                  Table "public.größen"
