@@ -44,6 +44,7 @@
 #include "nodes/nodeFuncs.h"
 #include "nodes/queryjumble.h"
 #include "parser/analyze.h"
+#include "parser/parse_utilcmd.h"
 #include "rewrite/rewriteHandler.h"
 #include "tcop/tcopprot.h"
 #include "utils/array.h"
@@ -104,6 +105,7 @@ create_ctas_internal(List *attrList, IntoClause *into)
 	 */
 	create->relation = into->rel;
 	create->tableElts = attrList;
+	checkNestedTables(NULL, into->nested_tables, attrList);
 	create->inhRelations = NIL;
 	create->ofTypename = NULL;
 	create->constraints = NIL;
