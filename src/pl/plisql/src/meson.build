@@ -102,6 +102,7 @@ tests += {
       'plisql_simple',
       'plisql_transaction',
       'plisql_savepoint',
+      'plisql_declared_case',
       'plisql_savepoint_outer',
       'plisql_commit_cursors',
       'plisql_commit_in_transaction',
