@@ -244,7 +244,7 @@ test: ora_connect_by
 # Implicit conversion of routine arguments
 # ----------
 
-test: ora_number_args
+test: ora_number_args ora_number_candidates
 
 # ----------
 # ROWNUM in joins, subqueries and other complex queries

@@ -83,6 +83,7 @@ oracle_datatype_precedence_hook_type oracle_datatype_precedence_hook = NULL;
 	((type) == ORAVARCHARCHAROID || (type) == ORAVARCHARBYTEOID || \
 	 (type) == VARCHAROID || (type) == TEXTOID)
 
+static Oid	number_oper(List *opname, Oid arg1, Oid arg2);
 static Oid	binary_oper_exact(List *opname, Oid arg1, Oid arg2);
 static FuncDetailCode oper_select_candidate(int nargs,
 											Oid *input_typeids,
@@ -280,6 +281,55 @@ oprfuncid(Operator op)
 
 
 /*
+ * number_oper()
+ * Find the operator of Oracle's NUMBER in PostgreSQL mode.
+ *
+ * These operators are in the schema "sys", which is not in the search path
+ * there.  The operators of pg_catalog take a NUMBER as well, but don't use the
+ * indexes of a NUMBER column, and the rules for ambiguous operators prefer
+ * double precision, which has fewer digits.
+ *
+ * The other operand, if any, can be any type without a fraction or with a
+ * decimal one.  arg1 is InvalidOid for a prefix operator.
+ */
+static Oid
+number_oper(List *opname, Oid arg1, Oid arg2)
+{
+	Oid			types[2] = {arg1, arg2};
+	bool		has_number = false;
+
+	if (compatible_db != PG_PARSER || list_length(opname) != 1)
+		return InvalidOid;
+
+	for (int i = 0; i < 2; i++)
+	{
+		switch (OidIsValid(types[i]) ? getBaseType(types[i]) : InvalidOid)
+		{
+			case NUMBEROID:
+				has_number = true;
+				break;
+			case NUMERICOID:
+			case INT2OID:
+			case INT4OID:
+			case INT8OID:
+				break;
+			case InvalidOid:
+				if (i == 0)
+					break;
+				return InvalidOid;
+			default:
+				return InvalidOid;
+		}
+	}
+	if (!has_number)
+		return InvalidOid;
+
+	return OpernameGetOprid(list_make2(makeString("sys"), linitial(opname)),
+							OidIsValid(arg1) ? NUMBEROID : InvalidOid,
+							NUMBEROID);
+}
+
+/*
  * binary_oper_exact()
  * Check for an "exact" match to the specified operand types.
  *
@@ -307,6 +357,10 @@ binary_oper_exact(List *opname, Oid arg1, Oid arg2)
 	}
 
 	result = OpernameGetOprid(opname, arg1, arg2);
+	if (OidIsValid(result))
+		return result;
+
+	result = number_oper(opname, arg1, arg2);
 	if (OidIsValid(result))
 		return result;
 
@@ -636,6 +690,8 @@ left_oper(ParseState *pstate, List *op, Oid arg, bool noError, int location)
 	 * First try for an "exact" match.
 	 */
 	operOid = OpernameGetOprid(op, InvalidOid, arg);
+	if (!OidIsValid(operOid))
+		operOid = number_oper(op, InvalidOid, arg);
 	if (!OidIsValid(operOid))
 	{
 		/*

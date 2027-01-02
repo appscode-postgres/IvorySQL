@@ -16,6 +16,7 @@
 #include "postgres.h"
 
 #include "access/htup_details.h"
+#include "access/transam.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_aggregate.h"
 #include "catalog/pg_namespace.h"
@@ -69,6 +70,7 @@ static void unify_hypothetical_args(ParseState *pstate,
 static FuncCandidateList ora_select_candidate(int nargs, const Oid *argtypes,
 											  FuncCandidateList raw_candidates,
 											  int *ncandidates);
+static FuncCandidateList number_minmax_candidate(List *funcname);
 static FuncDetailCode func_get_detail_internal(List *funcname, List *fargs,
 											   List *fargnames, int nargs,
 											   Oid *argtypes,
@@ -2609,6 +2611,21 @@ func_select_candidate(int nargs,
 			input_base_typeids[i] = UNKNOWNOID;
 			nunknowns++;
 		}
+
+		/*
+		 * Oracle's NUMBER is the same as numeric.  If no candidate takes it,
+		 * prefer those with numeric to others with fewer digits.
+		 */
+		if (input_base_typeids[i] == NUMBEROID)
+		{
+			for (candidate = candidates; candidate; candidate = candidate->next)
+			{
+				if (candidate->args[i] == NUMBEROID)
+					break;
+			}
+			if (candidate == NULL)
+				input_base_typeids[i] = NUMERICOID;
+		}
 	}
 
 	/*
@@ -3022,6 +3039,39 @@ ora_select_candidate(int nargs, const Oid *argtypes,
 
 
 /*
+ * ora_select_user_function()
+ *
+ * Choose one of several functions that accept the arguments, and that are not
+ * built in.  The rules of PostgreSQL prefer double precision to NUMBER, and
+ * have no preference for NUMBER rather than VARCHAR2 if the argument is a
+ * number of another type.  *ncandidates is set as in ora_select_candidate().
+ *
+ * If only_numbers is true, do nothing unless it is about numbers.
+ */
+static FuncCandidateList
+ora_select_user_function(int nargs, const Oid *argtypes,
+						 FuncCandidateList candidates, bool only_numbers,
+						 int *ncandidates)
+{
+	bool		numbers = !only_numbers;
+
+	*ncandidates = 0;
+	if (candidates == NULL)
+		return NULL;
+	for (FuncCandidateList c = candidates; c != NULL; c = c->next)
+	{
+		if (c->oid < FirstNormalObjectId)
+			return NULL;
+		for (int i = 0; i < nargs && !numbers; i++)
+			numbers = c->args[i] != candidates->args[i] &&
+				OraIsNumberType(argtypes[i]);
+	}
+	return numbers ? ora_select_candidate(nargs, argtypes, candidates,
+										  ncandidates) : NULL;
+}
+
+
+/*
  * ora_lookup_converted()
  *
  * Nothing accepts the arguments of this call.  Look up the function again
@@ -3139,6 +3189,39 @@ func_get_detail(List *funcname,
 }
 
 /*
+ * number_minmax_candidate()
+ *
+ * Return the aggregate of this name in the schema "sys" that takes a NUMBER,
+ * if its result can be found with an index, as with MAX and MIN.
+ */
+static FuncCandidateList
+number_minmax_candidate(List *funcname)
+{
+	FuncCandidateList cand;
+	int			fgc_flags;
+
+	cand = FuncnameGetCandidates(list_make2(makeString("sys"), linitial(funcname)),
+								 1, NIL, false, false, false, true, &fgc_flags);
+	for (; cand != NULL; cand = cand->next)
+	{
+		HeapTuple	tup;
+		bool		found;
+
+		if (cand->args[0] != NUMBEROID)
+			continue;
+		tup = SearchSysCache1(AGGFNOID, ObjectIdGetDatum(cand->oid));
+		if (!HeapTupleIsValid(tup))
+			continue;
+		found = OidIsValid(((Form_pg_aggregate) GETSTRUCT(tup))->aggsortop);
+		ReleaseSysCache(tup);
+		if (found)
+			return cand;
+	}
+	return NULL;
+}
+
+
+/*
  * Workhorse for func_get_detail
  *
  * If ora_convert_args is true, and no function accepts the arguments as they
@@ -3221,6 +3304,12 @@ func_get_detail_internal(List *funcname,
 			memcmp(argtypes, best_candidate->args, nargs * sizeof(Oid)) == 0)
 			break;
 	}
+
+	/* In PostgreSQL mode, MAX and MIN of a NUMBER use its indexes */
+	if (best_candidate == NULL && compatible_db == PG_PARSER && nargs == 1 &&
+		fargnames == NIL && list_length(funcname) == 1 &&
+		getBaseType(argtypes[0]) == NUMBEROID)
+		best_candidate = number_minmax_candidate(funcname);
 
 	if (best_candidate == NULL)
 	{
@@ -3353,7 +3442,46 @@ func_get_detail_internal(List *funcname,
 															   argtypes,
 															   current_candidates);
 
-				if (best_candidate == NULL)
+				if (ORA_PARSER == compatible_db && best_candidate == NULL)
+				{
+					FuncCandidateList *all;
+					FuncCandidateList users = NULL;
+					int			n = 0;
+
+					best_candidate = ora_select_user_function(nargs, argtypes,
+															  current_candidates,
+															  true, &n);
+					if (best_candidate == NULL)
+					{
+						/* this changes the list */
+						all = palloc_array(FuncCandidateList, ncandidates);
+						n = 0;
+						for (FuncCandidateList c = current_candidates; c; c = c->next)
+							all[n++] = c;
+
+						best_candidate = func_select_candidate(nargs,
+															   argtypes,
+															   current_candidates);
+
+						/* a function of the user hides the built-in ones */
+						if (best_candidate == NULL)
+						{
+							while (--n >= 0)
+							{
+								if (all[n]->oid < FirstNormalObjectId)
+									continue;
+								all[n]->next = users;
+								users = all[n];
+							}
+							best_candidate = ora_select_user_function(nargs,
+																	  argtypes,
+																	  users,
+																	  false, &n);
+						}
+						pfree(all);
+					}
+				}
+				else if (best_candidate == NULL)
 					best_candidate = func_select_candidate(nargs,
 														   argtypes,
 														   current_candidates);
