@@ -27,12 +27,16 @@ $new->init(@encoding);
 sub check_database
 {
 	my ($node) = @_;
-	my ($stdout, $stderr) = run_command(
+	my ($stdout, $stderr);
+	IPC::Run::run(
 		[
 			'psql', '-X', '-a', '--host' => $node->host,
 			'--port' => $node->oraport, '--dbname' => 'src',
 			'--file' => "$sqldir/objects_check.sql"
-		]);
+		],
+		'>' => \$stdout,
+		'2>' => \$stderr)
+	  or die "psql failed: $stderr";
 	return "$stdout\n$stderr";
 }
 

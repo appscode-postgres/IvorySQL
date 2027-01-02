@@ -101,13 +101,14 @@ sub run_as
 	# put before the statement, which must not be in a transaction block.
 	local $ENV{PGOPTIONS} = '-c ivorysql.compatible_mode=oracle'
 	  unless $oraport;
-	$node->psql(
+	my $ret = $node->psql(
 		$db, $sql,
 		stdout => \$stdout,
 		stderr => \$stderr,
 		extra_params => [ '-U', $user ],
 		connect_to_oraport => $oraport);
-	return $stdout . ($stderr =~ /ERROR:\s+(.*)/ ? $1 : '');
+	return $stdout . $1 if $stderr =~ /ERROR:\s+(.*)/;
+	return $ret == 0 ? $stdout : "psql failed: $stderr";
 }
 
 sub check_rights
