@@ -421,3 +421,8 @@ test: ora_package_expr
 # Functions of packages whose number is that of a built-in function
 # ----------
 test: ora_package_number
+
+# ----------
+# Errors with the names of columns and tables
+# ----------
+test: ora_error_names
