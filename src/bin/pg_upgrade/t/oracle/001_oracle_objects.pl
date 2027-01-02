@@ -59,14 +59,6 @@ $old->command_ok(
 	],
 	'create objects');
 
-# The OID of the type behind REF is not fixed, so --check has to find those.
-$old->safe_psql('postgres', 'CREATE DATABASE refs');
-$old->safe_psql(
-	'refs', q{
-CREATE TYPE ref_person AS OBJECT (id int);
-CREATE TABLE has_ref (r REF ref_person);
-}, connect_to_oraport => 1);
-
 # An extension that was created again can't be restored with pg_restore.
 $old->safe_psql('postgres', 'CREATE DATABASE new_extension');
 $old->safe_psql(
@@ -105,17 +97,6 @@ command_checks_all(
 
 $old->start;
 $old->safe_psql('postgres', 'DROP DATABASE new_extension');
-$old->stop;
-
-command_checks_all(
-	[ @pg_upgrade, '--check' ],
-	1,
-	[qr/Your installation contains system-defined composite types in user tables/],
-	[qr/^$/],
-	'--check reports REF columns');
-
-$old->start;
-$old->safe_psql('postgres', 'DROP DATABASE refs');
 $old_dump = dump_cluster($old);
 
 # A trigger for LOGON, whose code must not run during the upgrade.

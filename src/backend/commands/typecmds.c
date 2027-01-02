@@ -586,7 +586,9 @@ DefineType(ParseState *pstate, List *names, List *parameters)
 	 * array type OID ahead of calling TypeCreate, since the base type and
 	 * array type each refer to the other.
 	 */
-	array_oid = AssignTypeArrayOid();
+	array_oid = GetInitdbTypeOid(typeName, typeNamespace, true);
+	if (!OidIsValid(array_oid))
+		array_oid = AssignTypeArrayOid();
 
 	/*
 	 * now have TypeCreate do all the real work.
@@ -1278,13 +1280,15 @@ DefineDomain(ParseState *pstate, CreateDomainStmt *stmt)
 		CheckUsageOnTypesInExpr(stringToNode(defaultValueBin), NIL, GetUserId());
 
 	/* Allocate OID for array type */
-	domainArrayOid = AssignTypeArrayOid();
+	domainArrayOid = GetInitdbTypeOid(domainName, domainNamespace, true);
+	if (!OidIsValid(domainArrayOid))
+		domainArrayOid = AssignTypeArrayOid();
 
 	/*
 	 * Have TypeCreate do all the real work.
 	 */
 	address =
-		TypeCreate(InvalidOid,	/* no predetermined type OID */
+		TypeCreate(GetInitdbTypeOid(domainName, domainNamespace, false),
 				   domainName,	/* type name */
 				   domainNamespace, /* namespace */
 				   InvalidOid,	/* relation oid (n/a here) */

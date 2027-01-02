@@ -2962,6 +2962,14 @@ UPDATE orders o SET o.buyer.home.city = 'Bonn' WHERE o.buyer.name = 'Ann';
   </para>
 
   <para>
+   <application>pg_upgrade</application> keeps references, also those whose object
+   was deleted.  It refuses databases of earlier versions, up to the catalog
+   version 202701083, if a table has references, or arrays or collections of
+   <type>XMLTYPE</type>, since the stored values contain a number of their type
+   that wasn't the same in all versions.  Dump and restore these tables instead.
+  </para>
+
+  <para>
    The package <literal>UTL_REF</literal> reads and changes an object, if a
    PL/iSQL routine has the reference to it but doesn't know the table:
    <literal>SELECT_OBJECT(reference, object)</literal> gets the object into a

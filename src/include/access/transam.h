@@ -185,6 +185,10 @@ FullTransactionIdAdvance(FullTransactionId *dest)
  *		that pg_upgrade needs for the first objects of users.  These OIDs are
  *		below 2^31, since some clients keep an OID in a signed integer.
  *
+ *		The last of these OIDs, from 2100999900, are for types that the scripts
+ *		of initdb make, and whose OIDs are in the data of users: see
+ *		GetInitdbTypeOid().  The generator never gets there; initdb fails before.
+ *
  * The choices of 8000, 10000 and 12000 are completely arbitrary, and can be
  * moved if we run low on OIDs in any category.  Changing the macros below,
  * and updating relevant documentation (see bki.sgml and RELEASE_CHANGES),
@@ -204,6 +208,7 @@ FullTransactionIdAdvance(FullTransactionId *dest)
 #define FirstNormalObjectId		16384
 /* for more objects of initdb in Oracle mode, see above */
 #define FirstExtraInitdbObjectId	2100000000
+#define FirstFixedInitdbTypeId		2100999900
 #define LastExtraInitdbObjectId		2100999999
 /* 1."MinTypeObjectId" specifies the minimum value
  *  to assign an OID to a new data type in IvorySQL

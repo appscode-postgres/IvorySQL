@@ -1715,7 +1715,11 @@ heap_create_with_catalog(const char *relname,
 		 * We'll make an array over the composite type, too.  For largely
 		 * historical reasons, the array type's OID is assigned first.
 		 */
-		new_array_oid = AssignTypeArrayOid();
+		new_array_oid = InvalidOid;
+		if (relkind == RELKIND_COMPOSITE_TYPE)
+			new_array_oid = GetInitdbTypeOid(relname, relnamespace, true);
+		if (!OidIsValid(new_array_oid))
+			new_array_oid = AssignTypeArrayOid();
 
 		/*
 		 * Make the pg_type entry for the composite type.  The OID of the
@@ -1726,6 +1730,8 @@ heap_create_with_catalog(const char *relname,
 		 * else is creating the same type name in parallel but hadn't
 		 * committed yet when we checked for a duplicate name above.
 		 */
+		if (!OidIsValid(reltypeid) && relkind == RELKIND_COMPOSITE_TYPE)
+			reltypeid = GetInitdbTypeOid(relname, relnamespace, false);
 		new_type_addr = AddNewRelationType(relname,
 										   relnamespace,
 										   relid,
