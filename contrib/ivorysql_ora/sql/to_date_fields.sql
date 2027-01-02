@@ -5,11 +5,13 @@ ALTER SESSION SET NLS_DATE_FORMAT = 'SYYYY-MM-DD HH24:MI:SS';
 
 -- the Julian day is the whole date
 SELECT to_date('2461043', 'J') AS d FROM dual;
-SELECT to_date('2461043 2026 01 02 002 Friday', 'J YYYY MM DD DDD Day') AS d FROM dual;
+SELECT to_date('2461043 2026 01 02 Friday', 'J YYYY MM DD Day') AS d FROM dual;
 SELECT to_date('2461043 26 JAN 6', 'J RR MON D') AS d FROM dual;
 SELECT to_date('1 BC 1721060', 'YYYY BC J') AS d FROM dual;
 SELECT to_date('2461043 2025', 'J YYYY') AS d FROM dual;
-SELECT to_date('2461043 003', 'J DDD') AS d FROM dual;
+-- the day of the year can't be there as well, even if it fits
+SELECT to_date('2461043 002', 'J DDD') AS d FROM dual;
+SELECT to_date('002 2026 2461043', 'DDD YYYY J') AS d FROM dual;
 SELECT to_date('2461043 07', 'J MM') AS d FROM dual;
 SELECT to_date('2461043 July', 'J Month') AS d FROM dual;
 SELECT to_date('2461043 03', 'J DD') AS d FROM dual;
