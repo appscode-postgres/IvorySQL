@@ -97,6 +97,8 @@ struct PLiSQL_subxact
 	int			level;			/* nesting level, or 0 if it has ended */
 	int			base;			/* level that gets the work of a statement when
 								 * it is done, or 0 if that stays here */
+	int			work_level;		/* the same, but still set if the block has
+								 * ended and only the savepoints in it stay */
 	SubTransactionId subid;
 	SubTransactionId parent_subid;
 
@@ -228,6 +230,7 @@ begin_subxact(PLiSQL_subxact *subxact)
 	subxact->level = GetCurrentTransactionNestLevel();
 	subxact->owner = CurrentResourceOwner;
 	subxact->base = 0;
+	subxact->work_level = 0;
 	if (subxact->kind == SUBXACT_SAVEPOINT ||
 		(subxact->kind == SUBXACT_BLOCK && !subxact->estate->statement_rollback))
 		return;
@@ -243,6 +246,7 @@ begin_subxact(PLiSQL_subxact *subxact)
 		subxact->base = outer->base;
 	else
 		subxact->base = subxact->level - 1;
+	subxact->work_level = subxact->base;
 	SetSubTransactionWorkLevel(subxact->base);
 }
 
@@ -494,6 +498,20 @@ plisql_adopt_savepoints(PLiSQL_execstate *estate)
 {
 	if (subxact_stack->estate == NULL)
 		adopt_subxacts(estate, false);
+}
+
+/*
+ * A routine that was called can have left savepoints.  Return the
+ * subtransaction outside of these, which is that of the caller.
+ */
+SubTransactionId
+plisql_subxact_of_caller(void)
+{
+	SubTransactionId subid = GetCurrentSubTransactionId();
+
+	for (PLiSQL_subxact *s = subxact_stack; s != NULL && s->estate == NULL; s = s->next)
+		subid = s->parent_subid;
+	return subid;
 }
 
 /*
@@ -1012,12 +1030,17 @@ check_not_in_trigger(PLiSQL_execstate *estate, const char *command)
  *
  * This matters if a procedure sets a savepoint and is called in a loop.  The
  * caller could be in blocks that it has begun since, and these can't end here.
+ *
+ * Nested blocks that have ended are in the stack as well, if there are savepoints
+ * in them.  Work in the inner one goes past the outer one, so that one can't be
+ * the savepoint.
  */
 static PLiSQL_subxact *
 find_reusable(PLiSQL_execstate *estate, const char *name)
 {
 	PLiSQL_subxact *result = NULL;
 	int			level = GetCurrentTransactionNestLevel();
+	int			lowest = level; /* level that gets work of those inside */
 
 	for (PLiSQL_subxact *s = subxact_stack; s != NULL; s = s->next)
 	{
@@ -1027,8 +1050,11 @@ find_reusable(PLiSQL_execstate *estate, const char *name)
 			break;				/* an error undoes more than the savepoint */
 		if (has_usable_name(s) && strcmp(s->name, name) != 0)
 			break;
-		if (s->kind == SUBXACT_SAVEPOINT)
+		if (s->kind == SUBXACT_SAVEPOINT && lowest >= s->level &&
+			(s->work_level == 0 || s->work_level == s->level - 1))
 			result = s;
+		if (s->work_level > 0)
+			lowest = Min(lowest, s->work_level);
 	}
 	return result;
 }

@@ -380,6 +380,90 @@ BEGIN
   RAISE NOTICE '%', n;
 END;
 /
+-- a procedure ends the transaction and sets a savepoint, and its caller goes on in the new transaction
+TRUNCATE t;
+CREATE PROCEDURE show(s text) AUTHID CURRENT_USER IS r text; BEGIN SELECT string_agg(a::text, ',' ORDER BY a) INTO r FROM t; RAISE NOTICE '%: %', s, r; END;
+/
+CREATE PROCEDURE com_s(n int) AUTHID CURRENT_USER IS BEGIN COMMIT; INSERT INTO t VALUES (n); SAVEPOINT s; INSERT INTO t VALUES (n + 1); END;
+/
+CREATE PROCEDURE rol_s(n int) AUTHID CURRENT_USER IS BEGIN ROLLBACK; INSERT INTO t VALUES (n); SAVEPOINT s; INSERT INTO t VALUES (n + 1); SAVEPOINT s2; INSERT INTO t VALUES (n + 2); END;
+/
+CREATE PROCEDURE com_s2(n int) AUTHID CURRENT_USER IS v int := n; BEGIN com_s(v); v := v + 2; INSERT INTO t VALUES (v); END;
+/
+CREATE PROCEDURE com_s3(n int) AUTHID CURRENT_USER IS v int := n; BEGIN com_s2(v); v := v + 3; INSERT INTO t VALUES (v); END;
+/
+CREATE PROCEDURE com_sh(n int) AUTHID CURRENT_USER IS v int := n; BEGIN BEGIN com_s(v); v := v + 2; RAISE zero_divide; EXCEPTION WHEN zero_divide THEN INSERT INTO t VALUES (v); END; END;
+/
+CREATE PACKAGE com_pk AUTHID CURRENT_USER IS g int := 0; PROCEDURE p(n int); PROCEDURE q(n int); END;
+/
+CREATE PACKAGE BODY com_pk IS
+  PROCEDURE p(n int) IS BEGIN g := g + 1; com_s(n + g); END;
+  PROCEDURE q(n int) IS BEGIN p(n); g := g + 1; ROLLBACK TO s; INSERT INTO t VALUES (n + 50 + g); END;
+END;
+/
+CREATE PROCEDURE com_au(n int) AUTHID CURRENT_USER IS PRAGMA AUTONOMOUS_TRANSACTION; v int := n; BEGIN com_s2(v); v := v + 5; ROLLBACK TO s; INSERT INTO t VALUES (v); v := v + 1; COMMIT; INSERT INTO t VALUES (v); ROLLBACK; END;
+/
+DECLARE
+  v int := 1;
+  PROCEDURE fin(s text) IS BEGIN show(s); ROLLBACK; show(s || ' rollback'); DELETE FROM t; COMMIT; END;
+  PROCEDURE lo(n int) IS w int := n; BEGIN com_s(w); w := w + 3; ROLLBACK TO s; w := w + 1; INSERT INTO t VALUES (w); END;
+BEGIN
+  com_s(10); v := v + 1; ROLLBACK TO s; v := v + 1; INSERT INTO t VALUES (v); fin('commit');
+  rol_s(10); v := v + 1; ROLLBACK TO s2; v := v + 1; ROLLBACK TO s; v := v + 1; INSERT INTO t VALUES (v); fin('rollback');
+  com_s2(10); v := v + 1; ROLLBACK TO s; v := v + 1; INSERT INTO t VALUES (v); fin('two levels');
+  com_s3(10); v := v + 1; ROLLBACK TO s; v := v + 1; INSERT INTO t VALUES (v); fin('three levels');
+  com_sh(10); v := v + 1; ROLLBACK TO s; v := v + 1; INSERT INTO t VALUES (v); fin('handler inside');
+  lo(10); v := v + 1; ROLLBACK TO s; v := v + 1; INSERT INTO t VALUES (v); fin('local');
+  com_s(10); v := v + 1; com_s(20); v := v + 1; ROLLBACK TO s; com_s(30); ROLLBACK TO s; v := v + 1; INSERT INTO t VALUES (v); fin('several');
+  FOR i IN 1 .. 3 LOOP com_s2(i * 10); v := v + i; ROLLBACK TO s; v := v + 1; END LOOP; INSERT INTO t VALUES (v); fin('loop');
+  FOR r IN (SELECT g FROM generate_series(1, 120) g) LOOP com_s(r.g * 10); v := v + 1; ROLLBACK TO s; v := v + 1; IF r.g < 118 THEN ROLLBACK; END IF; END LOOP; INSERT INTO t VALUES (v); fin('cursor loop');
+  v := 1;
+  BEGIN com_s(10); v := v + 1; ROLLBACK TO s; v := v + 1; RAISE zero_divide; EXCEPTION WHEN zero_divide THEN v := v + 1; ROLLBACK TO s; INSERT INTO t VALUES (v); END; fin('handler');
+  BEGIN BEGIN com_s3(10); ROLLBACK TO s; v := v + 1; lo(20); EXCEPTION WHEN no_data_found THEN NULL; END; v := v + 1; ROLLBACK TO s; v := 1 / (v - v); EXCEPTION WHEN zero_divide THEN v := v + 1; INSERT INTO t VALUES (v); END; fin('two handlers');
+  com_pk.p(10); v := v + com_pk.g; ROLLBACK TO s; v := v + 1; com_pk.q(20); ROLLBACK TO s; INSERT INTO t VALUES (v); fin('package');
+  INSERT INTO t VALUES (1); com_au(10); v := v + 1; show('autonomous'); com_s(20); ROLLBACK TO s; com_au(30); ROLLBACK TO s; v := v + 1; fin('autonomous');
+  com_s(10); EXECUTE IMMEDIATE 'ROLLBACK TO s'; v := v + 1; EXECUTE IMMEDIATE 'COMMIT'; EXECUTE IMMEDIATE 'SAVEPOINT s'; com_s(20); EXECUTE IMMEDIATE 'ROLLBACK TO SAVEPOINT s'; v := v + 1; INSERT INTO t VALUES (v); fin('dynamic');
+  com_s(10); v := v + 1; ROLLBACK TO s; v := v + 1; INSERT INTO t VALUES (v); v := 1 / (v - v);
+END;
+/
+SELECT a FROM t;
+-- from procedures that the client calls
+CREATE PROCEDURE com_top(how int) AUTHID CURRENT_USER IS v int := how; BEGIN
+  com_s2(10); v := v + 1; ROLLBACK TO s; v := v + 1; INSERT INTO t VALUES (v); IF how = 1 THEN v := 1 / (v - 3); END IF; com_s(20);
+END;
+/
+CALL com_top(0); CALL com_top(1);
+SELECT a FROM t ORDER BY a;
+-- the whole block can be undone, too
+SET plisql.statement_rollback = off;
+DECLARE v int := 1; BEGIN
+  com_s(40); v := v + 1; ROLLBACK TO s; v := v + 1; BEGIN INSERT INTO t VALUES (v); v := 1 / (v - v); EXCEPTION WHEN zero_divide THEN v := v + 1; INSERT INTO t VALUES (v); END;
+  show('undone'); ROLLBACK TO s; v := v + 1; INSERT INTO t VALUES (v); show('undone');
+END;
+/
+RESET plisql.statement_rollback;
+-- a procedure sets a savepoint in nested blocks, and its name is used again after that
+CREATE PROCEDURE nest_s(n int) AUTHID CURRENT_USER IS BEGIN
+  INSERT INTO t VALUES (n); BEGIN INSERT INTO t VALUES (n + 1); BEGIN SAVEPOINT s; INSERT INTO t VALUES (n + 2); EXCEPTION WHEN no_data_found THEN NULL; END; EXCEPTION WHEN no_data_found THEN NULL; END;
+END;
+/
+CREATE PROCEDURE again_s(n int) AUTHID CURRENT_USER IS BEGIN
+  SAVEPOINT s; INSERT INTO t VALUES (n); BEGIN SAVEPOINT x; INSERT INTO t VALUES (n + 1); RAISE zero_divide; EXCEPTION WHEN zero_divide THEN show('again'); END;
+END;
+/
+CREATE PROCEDURE back_ins(n int) AUTHID CURRENT_USER IS BEGIN INSERT INTO t VALUES (n); show('inside'); ROLLBACK TO s; INSERT INTO t VALUES (n + 1); END;
+/
+DECLARE
+  PROCEDURE fin(s text) IS BEGIN show(s); ROLLBACK; show(s || ' rollback'); END;
+BEGIN
+  DELETE FROM t; COMMIT;
+  nest_s(10); ROLLBACK TO s; show('nested'); ROLLBACK;
+  nest_s(10); again_s(20); show('nested'); ROLLBACK TO s; fin('nested');
+  nest_s(10); SAVEPOINT s; back_ins(20); ROLLBACK TO s; INSERT INTO t VALUES (30); back_ins(40); fin('back');
+  FOR i IN 1 .. 3 LOOP nest_s(i * 10); END LOOP; show('loop'); ROLLBACK TO s; fin('loop');
+  nest_s(10); COMMIT; nest_s(20); again_s(30); COMMIT; ROLLBACK; fin('commit'); DELETE FROM t; COMMIT;
+END;
+/
 SET client_min_messages = warning;
 DROP SCHEMA svo CASCADE;
 DROP ROLE regress_svo1, regress_svo2, regress_svo_cli, regress_svo_r;
