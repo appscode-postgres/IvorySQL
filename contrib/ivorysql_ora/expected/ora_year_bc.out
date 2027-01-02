@@ -35,7 +35,7 @@ SELECT TIMESTAMP '-0001-06-01 01:02:03.5', TIMESTAMP '-0001-02-29 00:00:00', TIM
 SELECT TIMESTAMP '-0001-06-01 01:02:03.5 +02:00', TIMESTAMP '-0001-01-01 01:00:00 +02:00' FROM dual;
              oratimestamp              |             oratimestamp              
 ---------------------------------------+---------------------------------------
- -0001-05-31 23:02:03.500000000 +00:00 | -0002-12-31 23:00:00.000000000 +00:00
+ -0001-06-01 01:02:03.500000000 +02:00 | -0001-01-01 01:00:00.000000000 +02:00
 (1 row)
 
 SELECT TIMESTAMP '-0004-02-29 00:00:00' FROM dual;
@@ -107,7 +107,7 @@ SELECT TO_TIMESTAMP('-0001-02-29 01', 'SYYYY-MM-DD HH24'), TO_TIMESTAMP('0001-06
 SELECT TO_TIMESTAMP_TZ('-0001-02-29 01 +02:00', 'SYYYY-MM-DD HH24 TZH:TZM') FROM dual;
             to_timestamp_tz            
 ---------------------------------------
- -0001-02-28 23:00:00.000000000 +00:00
+ -0001-02-29 01:00:00.000000000 +02:00
 (1 row)
 
 SELECT TO_DATE('060 -0001', 'DDD SYYYY'), TO_DATE('366 -0001', 'DDD SYYYY'), TO_DATE('1721058', 'J'), TO_DATE('1721117', 'J') FROM dual;
@@ -141,7 +141,7 @@ SELECT CAST('-0001-02-29 00:00:00' AS DATE), CAST('-0001-02-29 00:00:00.5' AS TI
 SELECT CAST('-0001-02-29 00:00:00.5 +01:00' AS TIMESTAMP WITH TIME ZONE), CAST('-0001-02-29 00:00:00.5' AS TIMESTAMP WITH LOCAL TIME ZONE) FROM dual;
            oratimestamptz           |       oratimestampltz       
 ------------------------------------+-----------------------------
- -0001-02-28 23:00:00.500000 +00:00 | -0001-02-29 00:00:00.500000
+ -0001-02-29 00:00:00.500000 +01:00 | -0001-02-29 00:00:00.500000
 (1 row)
 
 SELECT CAST('0000-06-01 00:00:00' AS DATE) FROM dual;

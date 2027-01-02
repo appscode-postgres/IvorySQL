@@ -168,7 +168,7 @@ $near->safe_psql('postgres', "ALTER SERVER far OPTIONS (ADD extensions 'ivorysql
 like( near_query(q{
 	EXPLAIN (VERBOSE, COSTS OFF) SELECT id FROM near_t
 	  WHERE d = DATE '2026-03-04' + 1 AND tz > TIMESTAMP '2026-07-04 05:06:07.5 UTC' AND n = '1,5' ORDER BY v;}),
-	qr/Remote SQL: .*'2026-07-04 05:06:07.500000\+00:00'.*'2026-03-05 00:00:00'.*'1\.5'/, 'the far server gets these conditions');
+	qr/Remote SQL: .*'2026-07-04 05:06:07.500000\+00:00 UTC'.*'2026-03-05 00:00:00'.*'1\.5'/, 'the far server gets these conditions');
 is( near_query(q{
 	INSERT INTO near_t (id, d, n, v) VALUES (4, '05/04/2026', '4,5', 'B');
 	SELECT id FROM near_t WHERE d = '05/04/2026' AND n = '4,5';
@@ -215,6 +215,9 @@ my $dblink = sub {
 	my ($far_query, $type) = @_;
 	return near_query(sprintf($show, qq{(SELECT * FROM dblink('$conninfo', '$far_query') AS x($foreign_columns)) y}));
 };
+like(&$dblink('SELECT id, d, t, tz, lz, n, v FROM far_t WHERE id = 1'),
+	qr/without their time zone/, 'dblink with a format that lacks the time zone');
+$far->safe_psql('postgres', "ALTER DATABASE postgres SET nls_timestamp_tz_format = 'MM/DD/YYYY HH:MI AM TZR'");
 is(&$dblink('SELECT id, d, t, tz, lz, n, v FROM far_t WHERE id = 1'),
 	'1|2026-03-04 00:00:00|2026-03-04 05:06:00.000000|2026-07-04 05:06:00.000000|2026-07-04 05:06:00.000000|1.500|a',
 	'dblink with the formats of the far server');
@@ -227,6 +230,32 @@ is( near_query(
 		  sprintf($show, "(SELECT * FROM dblink('c', 'SELECT id, d, t, tz, lz, n, v FROM far_t WHERE id = 1') AS x($foreign_columns)) y")),
 	"OK\nSET\nSET\nSET\nSET\n1|2026-03-04 05:06:07|2026-03-04 05:06:07.000000|2026-07-04 05:06:07.000000|2026-07-04 05:06:07.000000|1.500|a",
 	'dblink after a change of the formats');
+
+# Time zones of values, also in the hour that exists twice
+$far->safe_psql('postgres', q{
+	ALTER DATABASE postgres RESET nls_timestamp_tz_format;
+	ALTER DATABASE postgres RESET nls_calendar;});
+$far->safe_psql('postgres', q{
+	CREATE TABLE far_zones (id int PRIMARY KEY, z timestamp with time zone);
+	INSERT INTO far_zones VALUES (1, TIMESTAMP '2026-10-25 02:30:00 Europe/Berlin CEST'),
+	  (2, TIMESTAMP '2026-10-25 02:30:00 Europe/Berlin CET'),
+	  (3, TIMESTAMP '2026-10-25 02:30:00 -08:00'),
+	  (4, TIMESTAMP '-0044-03-15 12:00:00 Europe/Rome');}, %ora);
+my $zones = q{SELECT id, to_char(z, 'SYYYY-MM-DD HH24:MI TZH:TZM TZR TZD', 'NLS_CALENDAR=GREGORIAN') FROM %s ORDER BY id;};
+my $expected_zones = "1|2026-10-25 02:30 +02:00 EUROPE/BERLIN CEST\n2|2026-10-25 02:30 +01:00 EUROPE/BERLIN CET\n"
+  . "3|2026-10-25 02:30 -08:00 -08:00 \n4|-0044-03-15 12:00 +00:49 EUROPE/ROME LMT";
+is($far->safe_psql('postgres', sprintf($zones, 'far_zones'), %ora), $expected_zones, 'time zones on the far server');
+$near->safe_psql('postgres', q{
+	CREATE FOREIGN TABLE near_zones (id int, z timestamp with time zone) SERVER far
+	  OPTIONS (schema_name 'public', table_name 'far_zones');}, %ora);
+is(near_query(sprintf($zones, 'near_zones')), $expected_zones, 'time zones with postgres_fdw');
+is(near_query("UPDATE near_zones SET z = z; " . sprintf($zones, 'near_zones')),
+	$expected_zones, 'time zones sent with postgres_fdw');
+is(near_query(sprintf($zones, "dblink('$conninfo', 'SELECT * FROM far_zones') AS x(id int, z timestamp with time zone)")),
+	$expected_zones, 'time zones with dblink');
+is(near_query("SELECT dblink_connect('z', '$conninfo');" .
+		sprintf($zones, "dblink('z', 'SELECT * FROM far_zones') AS x(id int, z timestamp with time zone)")),
+	"OK\n$expected_zones", 'time zones with a connection of dblink');
 
 #
 # A server in PostgreSQL mode
@@ -269,6 +298,7 @@ $near->safe_psql('postgres', qq{
 	ALTER DATABASE postgres SET nls_timestamp_tz_format = 'DD/MM/YYYY HH24:MI TZR';
 	ALTER DATABASE postgres SET nls_numeric_characters = ',.';
 	CREATE TABLE far_t ($columns);
+	CREATE TABLE far_zones (id int PRIMARY KEY, z timestamp with time zone);
 	CREATE DOMAIN checked_day AS date
 	  CHECK (to_char(value) LIKE '__/__/____' AND value || '' LIKE '__/__/____');
 	ALTER TABLE far_t ALTER COLUMN d TYPE checked_day;
@@ -283,7 +313,7 @@ $near->safe_psql('postgres', q{
 	END;
 	/
 	ALTER TABLE far_t ENABLE ALWAYS TRIGGER far_t_log;}, %ora);
-$far->safe_psql('postgres', 'DELETE FROM far_t WHERE id > 1; CREATE PUBLICATION pub FOR TABLE far_t');
+$far->safe_psql('postgres', 'DELETE FROM far_t WHERE id > 1; CREATE PUBLICATION pub FOR TABLE far_t, far_zones');
 $near->safe_psql('postgres', "CREATE SUBSCRIPTION sub CONNECTION '$conninfo' PUBLICATION pub");
 $near->wait_for_subscription_sync($far, 'sub');
 is($near->safe_psql('postgres', sprintf($show, 'public.far_t'), %ora), "1|$values", 'the first copy');
@@ -292,6 +322,13 @@ $far->safe_psql('postgres', 'INSERT INTO far_t VALUES ' . row(2) . q{;
 $far->wait_for_catchup('sub');
 (my $changed = $values) =~ s/^2026-03-04/2026-03-05/;
 is($near->safe_psql('postgres', sprintf($show, 'public.far_t'), %ora), "1|$changed\n2|$values", 'changes');
+is($near->safe_psql('postgres', sprintf($zones, 'public.far_zones'), %ora), $expected_zones,
+	'time zones in the first copy');
+$far->safe_psql('postgres', 'DELETE FROM far_zones WHERE id > 1; INSERT INTO far_zones SELECT id + 1, z FROM far_zones;
+	INSERT INTO far_zones SELECT 3, z + 0 * INTERVAL \'1\' DAY FROM far_zones WHERE id = 1;', %ora);
+$far->wait_for_catchup('sub');
+is($near->safe_psql('postgres', sprintf($zones, 'public.far_zones'), %ora),
+	join("\n", map { "$_|2026-10-25 02:30 +02:00 EUROPE/BERLIN CEST" } 1 .. 3), 'time zones in changes');
 is($near->safe_psql('postgres', 'SELECT s FROM public.log ORDER BY s', %ora),
 	"1 04/03/2026 31/12/2025\n2 04/03/2026 31/12/2025", 'a trigger on the subscriber');
 $near->safe_psql('postgres', 'DROP SUBSCRIPTION sub');

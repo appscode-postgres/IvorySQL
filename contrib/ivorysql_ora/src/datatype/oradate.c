@@ -49,6 +49,7 @@
 #include "utils/formatting.h"
 #include "utils/guc.h"
 #include "utils/ora_nls.h"
+#include "utils/ora_timestamptz.h"
 #include "utils/timestamp.h"
 #include "utils/date.h"
 
@@ -96,7 +97,6 @@ PG_FUNCTION_INFO_V1(oradate_date);
 PG_FUNCTION_INFO_V1(date_oradate);
 PG_FUNCTION_INFO_V1(oradate_timestamptz);
 PG_FUNCTION_INFO_V1(timestamptz_oradate);
-PG_FUNCTION_INFO_V1(oradate_oratimestamptz);
 PG_FUNCTION_INFO_V1(oradate_oratimestampltz);
 
 static Timestamp
@@ -212,17 +212,7 @@ oradate_out(PG_FUNCTION_ARGS)
 		return ora_nls_io_call(fcinfo, oradate_out);
 
 	if (strcmp(nls_date_format, "pg") != 0)
-	{
-		char	   *result;
-		text	   *date_str;
-
-		date_str = DatumGetTextP(DirectFunctionCall2(timestamp_to_char,
-													 TimestampGetDatum(timestamp),
-													 PointerGetDatum(cstring_to_text(nls_date_format))));
-
-		result = text_to_cstring(date_str);
-		PG_RETURN_CSTRING(result);
-	}
+		PG_RETURN_CSTRING(ora_timestamp_output(fcinfo, ORADATEOID, nls_date_format));
 	else
 		return DirectFunctionCall1(timestamp_out, TimestampTzGetDatum(timestamp));
 }
@@ -411,10 +401,10 @@ Datum
 oradate_eq_oratimestamptz(PG_FUNCTION_ARGS)
 {
 	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(0);
-	TimestampTz dt2 = PG_GETARG_TIMESTAMPTZ(1);
+	TimestampTz dt2 = PG_GETARG_ORATZ_MOMENT(1);
 	TimestampTz dt1;
 
-	dt1 = timestamp2timestamptz(timestampVal);
+	dt1 = SESSION_MOMENT(timestampVal);
 
 	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) == 0);
 }
@@ -423,10 +413,10 @@ Datum
 oradate_ne_oratimestamptz(PG_FUNCTION_ARGS)
 {
 	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(0);
-	TimestampTz dt2 = PG_GETARG_TIMESTAMPTZ(1);
+	TimestampTz dt2 = PG_GETARG_ORATZ_MOMENT(1);
 	TimestampTz dt1;
 
-	dt1 = timestamp2timestamptz(timestampVal);
+	dt1 = SESSION_MOMENT(timestampVal);
 
 	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) != 0);
 }
@@ -435,10 +425,10 @@ Datum
 oradate_lt_oratimestamptz(PG_FUNCTION_ARGS)
 {
 	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(0);
-	TimestampTz dt2 = PG_GETARG_TIMESTAMPTZ(1);
+	TimestampTz dt2 = PG_GETARG_ORATZ_MOMENT(1);
 	TimestampTz dt1;
 
-	dt1 = timestamp2timestamptz(timestampVal);
+	dt1 = SESSION_MOMENT(timestampVal);
 
 	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) < 0);
 }
@@ -447,10 +437,10 @@ Datum
 oradate_gt_oratimestamptz(PG_FUNCTION_ARGS)
 {
 	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(0);
-	TimestampTz dt2 = PG_GETARG_TIMESTAMPTZ(1);
+	TimestampTz dt2 = PG_GETARG_ORATZ_MOMENT(1);
 	TimestampTz dt1;
 
-	dt1 = timestamp2timestamptz(timestampVal);
+	dt1 = SESSION_MOMENT(timestampVal);
 
 	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) > 0);
 }
@@ -459,10 +449,10 @@ Datum
 oradate_le_oratimestamptz(PG_FUNCTION_ARGS)
 {
 	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(0);
-	TimestampTz dt2 = PG_GETARG_TIMESTAMPTZ(1);
+	TimestampTz dt2 = PG_GETARG_ORATZ_MOMENT(1);
 	TimestampTz dt1;
 
-	dt1 = timestamp2timestamptz(timestampVal);
+	dt1 = SESSION_MOMENT(timestampVal);
 
 	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) <= 0);
 }
@@ -471,10 +461,10 @@ Datum
 oradate_ge_oratimestamptz(PG_FUNCTION_ARGS)
 {
 	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(0);
-	TimestampTz dt2 = PG_GETARG_TIMESTAMPTZ(1);
+	TimestampTz dt2 = PG_GETARG_ORATZ_MOMENT(1);
 	TimestampTz dt1;
 
-	dt1 = timestamp2timestamptz(timestampVal);
+	dt1 = SESSION_MOMENT(timestampVal);
 
 	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) >= 0);
 }
@@ -579,10 +569,10 @@ Datum
 oradate_cmp_oratimestamptz(PG_FUNCTION_ARGS)
 {
 	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(0);
-	TimestampTz dt2 = PG_GETARG_TIMESTAMPTZ(1);
+	TimestampTz dt2 = PG_GETARG_ORATZ_MOMENT(1);
 	TimestampTz dt1;
 
-	dt1 = timestamp2timestamptz(timestampVal);
+	dt1 = SESSION_MOMENT(timestampVal);
 
 	PG_RETURN_INT32(timestamp_cmp_internal(dt1, dt2));
 }
@@ -733,17 +723,6 @@ timestamptz_oradate(PG_FUNCTION_ARGS)
 }
 
 /* The following conversion functions are compatible with Oracle */
-
-/* oradate_oratimestamptz()
- * Convert oradate to oratimestamptz.
- */
-Datum
-oradate_oratimestamptz(PG_FUNCTION_ARGS)
-{
-	Timestamp	timestamp = PG_GETARG_TIMESTAMP(0);
-
-	PG_RETURN_TIMESTAMPTZ(timestamp2timestamptz(timestamp));
-}
 
 /* oradate_oratimestampltz()
  * Convert oradate to oratimestampltz.

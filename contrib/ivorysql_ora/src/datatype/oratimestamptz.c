@@ -33,9 +33,9 @@
 #include "fmgr.h"
 #include <limits.h>
 #include <sys/time.h>
-#include "access/hash.h"
 #include "access/xact.h"
 #include "catalog/pg_type.h"
+#include "common/int.h"
 #include "funcapi.h"
 #include "libpq/pqformat.h"
 #include "miscadmin.h"
@@ -46,9 +46,15 @@
 #include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/datetime.h"
+#include "utils/fmgrprotos.h"
 #include "utils/formatting.h"
 #include "utils/guc.h"
+#include "utils/numeric.h"
+#include "utils/ora_errnum.h"
 #include "utils/ora_nls.h"
+#include "utils/ora_compatible.h"
+#include "utils/ora_timestamptz.h"
+#include "utils/sortsupport.h"
 #include "utils/timestamp.h"
 
 #include "../include/common_datatypes.h"
@@ -71,6 +77,7 @@ PG_FUNCTION_INFO_V1(oratimestamptz_cmp_oradate);
 PG_FUNCTION_INFO_V1(oratimestamptz_cmp_oratimestamp);
 PG_FUNCTION_INFO_V1(oratimestamptz_cmp_oratimestampltz);
 PG_FUNCTION_INFO_V1(oratimestamptz_hash);
+PG_FUNCTION_INFO_V1(oratimestamptz_hash_extended);
 PG_FUNCTION_INFO_V1(oratimestamptz_larger);
 PG_FUNCTION_INFO_V1(oratimestamptz_smaller);
 
@@ -97,6 +104,31 @@ PG_FUNCTION_INFO_V1(oratimestamptz_ge_oratimestampltz);
 
 PG_FUNCTION_INFO_V1(oratimestamptz_oratimestamp);
 PG_FUNCTION_INFO_V1(oratimestamptz_oradate);
+PG_FUNCTION_INFO_V1(oradate_oratimestamptz);
+PG_FUNCTION_INFO_V1(oratimestamp_oratimestamptz);
+PG_FUNCTION_INFO_V1(oratimestamptz_timestamptz);
+PG_FUNCTION_INFO_V1(timestamptz_oratimestamptz);
+PG_FUNCTION_INFO_V1(oratimestamptz_sortsupport);
+
+PG_FUNCTION_INFO_V1(oratimestamptz_at_zone);
+PG_FUNCTION_INFO_V1(oratimestamptz_at_interval);
+PG_FUNCTION_INFO_V1(oratimestamp_at_zone);
+PG_FUNCTION_INFO_V1(oratimestamp_at_interval);
+
+PG_FUNCTION_INFO_V1(ora_extract_timestamptz);
+PG_FUNCTION_INFO_V1(ora_extract_timezone);
+
+PG_FUNCTION_INFO_V1(oratimestamptz_add_interval);
+PG_FUNCTION_INFO_V1(interval_add_oratimestamptz);
+PG_FUNCTION_INFO_V1(oratimestamptz_subtract_interval);
+PG_FUNCTION_INFO_V1(oratimestamptz_pl_number);
+PG_FUNCTION_INFO_V1(number_pl_oratimestamptz);
+PG_FUNCTION_INFO_V1(oratimestamptz_mi_number);
+PG_FUNCTION_INFO_V1(oratimestamptz_mi);
+PG_FUNCTION_INFO_V1(oratimestamptz_mi_oratimestampltz);
+PG_FUNCTION_INFO_V1(oratimestampltz_mi_oratimestamptz);
+PG_FUNCTION_INFO_V1(oratimestamptz_mi_oradatetime);
+PG_FUNCTION_INFO_V1(oradatetime_mi_oratimestamptz);
 
 
 /* common code for timestamptypmodin and timestamptztypmodin */
@@ -147,38 +179,78 @@ anytimestamp_typmodout(bool istz, int32 typmod)
 		return psprintf("%s", tz);
 }
 
-static TimestampTz
-timestamp2timestamptz(Timestamp timestamp)
+/* Cut off the fractional seconds, as in a DATE */
+static Timestamp
+timestamp_to_seconds(Timestamp value)
 {
-	TimestampTz result;
-	struct pg_tm tt,
-			   *tm = &tt;
+	struct pg_tm tm;
 	fsec_t		fsec;
-	int			tz;
 
-	if (TIMESTAMP_NOT_FINITE(timestamp))
-		result = timestamp;
-	else
-	{
-		if (timestamp2tm(timestamp, NULL, tm, &fsec, NULL, NULL) != 0)
-			ereport(ERROR,
-					(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-					 errmsg("timestamp out of range")));
-
-		tz = DetermineTimeZoneOffset(tm, session_timezone);
-
-		if (tm2timestamp(tm, fsec, &tz, &result) != 0)
-			ereport(ERROR,
-					(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-					 errmsg("timestamp out of range")));
-	}
-
-	return result;
+	if (TIMESTAMP_NOT_FINITE(value))
+		return value;
+	if (timestamp2tm(value, NULL, &tm, &fsec, NULL, NULL) != 0 ||
+		tm2timestamp(&tm, 0, NULL, &value) != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
+				 errmsg("timestamp out of range")));
+	return value;
 }
 
 /*****************************************************************************
  *	 USER I/O ROUTINES														 *
  *****************************************************************************/
+
+/* Round the fractional seconds to the precision of the type */
+static OraTimestampTz
+adjust_precision(OraTimestampTz value, int32 typmod)
+{
+	OraAdjustTimestampForTypmod(&value.moment, typmod);
+	return value;
+}
+
+/*
+ * A string in a format of TO_TIMESTAMP_TZ.  Without a time zone it is the one
+ * of the session.
+ */
+OraTimestampTz
+ora_string_to_timestamptz(text *str, text *fmt, Oid collid)
+{
+	struct pg_tm tm;
+	fsec_t		fsec;
+	Timestamp	local;
+	char	   *zone;
+	char	   *abbrev;
+
+	ora_do_to_timestamp(str, fmt, collid, false, &tm, &fsec, NULL, NULL, NULL);
+	if (tm2timestamp(&tm, fsec, NULL, &local) != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
+				 errmsg("timestamp with time zone out of range")));
+	if (tm.tm_zone == NULL)
+		return ora_timestamptz_from_session(local);
+
+	/* an offset, or a region that can have an abbreviation behind it */
+	zone = pstrdup(tm.tm_zone);
+	abbrev = strchr(zone, ' ');
+	if (abbrev)
+		*abbrev++ = '\0';
+	return ora_timestamptz_from_local(local, ora_tz_parse(zone), abbrev, true);
+}
+
+/*
+ * The boot value of nls_timestamp_tz_format.  PostgreSQL's drivers send
+ * timestamps such as 2026-07-01 12:00:00-08, which Oracle's rules for this format
+ * would misread, so PostgreSQL mode uses its own rules unless another format is
+ * set.
+ */
+#define DEFAULT_TZ_FORMAT "YYYY-MM-DD HH24:MI:SS.FF6 TZR"
+
+static bool
+has_default_format(void)
+{
+	return strcmp(nls_timestamp_tz_format, DEFAULT_TZ_FORMAT) == 0 ||
+		strcmp(nls_timestamp_tz_format, "pg") == 0;
+}
 
 /* oratimestamptz_in()
  * Convert a string to internal form.
@@ -192,84 +264,49 @@ oratimestamptz_in(PG_FUNCTION_ARGS)
 	Oid			typelem = PG_GETARG_OID(1);
 #endif
 	int32		typmod = PG_GETARG_INT32(2);
-	Oid			collid = PG_GET_COLLATION();
+	OraTimestampTz value;
 
-	if (iso_datetime_io != ISO_DATETIME_OFF)
-	{
-		TimestampTz	value = ora_iso_timestamp_in(str, ORATIMESTAMPTZOID);
-
-		OraAdjustTimestampForTypmod(&value, typmod);
-		PG_RETURN_TIMESTAMPTZ(value);
-	}
-	if (ora_nls_io_calendar())
+	if (iso_datetime_io != ISO_DATETIME_OFF ||
+		(has_default_format() && ora_is_exact_timestamptz(str)))
+		value = ora_iso_timestamptz_in(str);
+	else if (ora_nls_io_calendar())
 		return ora_nls_io_call(fcinfo, oratimestamptz_in);
-
-	if (strcmp(nls_timestamp_tz_format, "pg") == 0 || DATETIME_IGNORE_NLS(datetime_ignore_nls_mask, ORATIMESTAMPTZ_MASK))
-	{
-		return DirectFunctionCall3(timestamptz_in,
-								   CStringGetDatum(str),
-								   ObjectIdGetDatum(InvalidOid),
-								   Int32GetDatum(typmod));
-	}
+	else if (strcmp(nls_timestamp_tz_format, "pg") == 0 ||
+			 (compatible_db != ORA_PARSER && has_default_format()) ||
+			 DATETIME_IGNORE_NLS(datetime_ignore_nls_mask, ORATIMESTAMPTZ_MASK))
+		value = ora_timestamptz_parse(str);
 	else
-	{
-		TimestampTz result;
-		struct pg_tm tm;
-		fsec_t		fsec;
-		int			tz;
-		DateTimeErrorExtra extra;
+		value = ora_string_to_timestamptz(cstring_to_text(str),
+										  cstring_to_text(nls_timestamp_tz_format),
+										  PG_GET_COLLATION());
 
-		ora_do_to_timestamp(cstring_to_text(str), cstring_to_text(nls_timestamp_tz_format), collid, false, &tm, &fsec, NULL, NULL, NULL);
-
-		if (tm.tm_zone)
-		{
-			int			dterr = DecodeTimezone((char *) tm.tm_zone, &tz);
-
-			if (dterr)
-				DateTimeParseError(dterr, &extra, str, "timestamptz", NULL);
-		}
-		else
-			tz = DetermineTimeZoneOffset(&tm, session_timezone);
-
-		/* cancel timezone */
-		if (tm2timestamp(&tm, fsec, &tz, &result) != 0)
-			ereport(ERROR,
-					(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-					 errmsg("timestamp with time zone out of range")));
-
-		OraAdjustTimestampForTypmod(&result, typmod);
-
-		PG_RETURN_TIMESTAMPTZ(result);
-	}
+	PG_RETURN_ORATIMESTAMPTZ(adjust_precision(value, typmod));
 }
 
 /*
  * oratimestamptz_out()
- * Convert a oradate to external form.
+ * Convert a value to external form.
  */
 Datum
 oratimestamptz_out(PG_FUNCTION_ARGS)
 {
-	TimestampTz timestamp = PG_GETARG_TIMESTAMPTZ(0);
-
 	if (iso_datetime_io != ISO_DATETIME_OFF)
-		PG_RETURN_CSTRING(ora_iso_timestamp_out(PG_GETARG_TIMESTAMPTZ(0), ORATIMESTAMPTZOID));
+		PG_RETURN_CSTRING(ora_iso_timestamptz_out(PG_GETARG_ORATIMESTAMPTZ(0)));
+	if (ora_exact_timestamptz && has_default_format())
+		PG_RETURN_CSTRING(ora_exact_timestamptz_out(PG_GETARG_ORATIMESTAMPTZ(0)));
 	if (ora_nls_io_calendar())
 		return ora_nls_io_call(fcinfo, oratimestamptz_out);
 
-	if (strcmp(nls_timestamp_tz_format, "pg") != 0)
-	{
-		PG_RETURN_CSTRING(ora_timestamp_output(fcinfo, true, nls_timestamp_tz_format));
-	}
-	else
-		return DirectFunctionCall1(timestamptz_out, TimestampTzGetDatum(timestamp));
+	if (strcmp(nls_timestamp_tz_format, "pg") == 0)
+		PG_RETURN_CSTRING(ora_timestamptz_print(PG_GETARG_ORATIMESTAMPTZ(0)));
+	PG_RETURN_CSTRING(ora_timestamp_output(fcinfo, ORATIMESTAMPTZOID,
+										   nls_timestamp_tz_format));
 }
 
 /*
  *	oratimestamptz_recv - converts external binary format to oratimestamptz
  *
- * We make no attempt to provide compatibility between int and float
- * timestamp representations ...
+ * See ora_timestamptz_receive() for the format.
  */
 Datum
 oratimestamptz_recv(PG_FUNCTION_ARGS)
@@ -280,25 +317,8 @@ oratimestamptz_recv(PG_FUNCTION_ARGS)
 	Oid			typelem = PG_GETARG_OID(1);
 #endif
 	int32		typmod = PG_GETARG_INT32(2);
-	TimestampTz timestamp;
-	int			tz;
-	struct pg_tm tt,
-			   *tm = &tt;
-	fsec_t		fsec;
 
-	timestamp = (TimestampTz) pq_getmsgint64(buf);
-
-	/* rangecheck: see if timestamptz_out would like it */
-	if (TIMESTAMP_NOT_FINITE(timestamp))
-		 /* ok */ ;
-	else if (timestamp2tm(timestamp, &tz, tm, &fsec, NULL, NULL) != 0)
-		ereport(ERROR,
-				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-				 errmsg("timestamp out of range")));
-
-	OraAdjustTimestampForTypmod(&timestamp, typmod);
-
-	PG_RETURN_TIMESTAMPTZ(timestamp);
+	PG_RETURN_ORATIMESTAMPTZ(adjust_precision(ora_timestamptz_receive(buf), typmod));
 }
 
 /*
@@ -307,11 +327,18 @@ oratimestamptz_recv(PG_FUNCTION_ARGS)
 Datum
 oratimestamptz_send(PG_FUNCTION_ARGS)
 {
-	TimestampTz timestamp = PG_GETARG_TIMESTAMPTZ(0);
+	OraTimestampTz value = PG_GETARG_ORATIMESTAMPTZ(0);
 	StringInfoData buf;
 
 	pq_begintypsend(&buf);
-	pq_sendint64(&buf, timestamp);
+	pq_sendint64(&buf, value.moment);
+	pq_sendint32(&buf, ora_timestamptz_offset(value, NULL));
+	if (ORA_TZ_IS_REGION(value.zone))
+	{
+		const char *region = ora_tz_region_name(value.zone);
+
+		pq_sendtext(&buf, region, strlen(region));
+	}
 	PG_RETURN_BYTEA_P(pq_endtypsend(&buf));
 }
 
@@ -333,322 +360,82 @@ oratimestamptztypmodout(PG_FUNCTION_ARGS)
 
 /*****************************************************************************
  *	 Operator Function														 *
+ *
+ * Two values are equal if they are the same moment, whatever their time zones
+ * are.  DATE and TIMESTAMP are in the time zone of the session.
  *****************************************************************************/
-Datum
-oratimestamptz_eq(PG_FUNCTION_ARGS)
-{
-	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
-	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
+#define SAME_TYPE(n)	PG_GETARG_ORATZ_MOMENT(n)
+#define LOCAL_TYPE(n)	SESSION_MOMENT(PG_GETARG_TIMESTAMP(n))
+#define LTZ_TYPE(n)		PG_GETARG_TIMESTAMPTZ(n)
 
-	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) == 0);
+#define COMPARE(name, operator, other) \
+Datum \
+name(PG_FUNCTION_ARGS) \
+{ \
+	TimestampTz dt1 = PG_GETARG_ORATZ_MOMENT(0); \
+	TimestampTz dt2 = other(1); \
+\
+	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) operator 0); \
 }
 
-Datum
-oratimestamptz_ne(PG_FUNCTION_ARGS)
-{
-	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
-	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
-
-	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) != 0);
+#define COMPARE_TYPES(suffix, other) \
+COMPARE(oratimestamptz_eq##suffix, ==, other) \
+COMPARE(oratimestamptz_ne##suffix, !=, other) \
+COMPARE(oratimestamptz_lt##suffix, <, other) \
+COMPARE(oratimestamptz_gt##suffix, >, other) \
+COMPARE(oratimestamptz_le##suffix, <=, other) \
+COMPARE(oratimestamptz_ge##suffix, >=, other) \
+\
+Datum \
+oratimestamptz_cmp##suffix(PG_FUNCTION_ARGS) \
+{ \
+	TimestampTz dt1 = PG_GETARG_ORATZ_MOMENT(0); \
+	TimestampTz dt2 = other(1); \
+\
+	PG_RETURN_INT32(timestamp_cmp_internal(dt1, dt2)); \
 }
 
-Datum
-oratimestamptz_lt(PG_FUNCTION_ARGS)
-{
-	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
-	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
-
-	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) < 0);
-}
-
-Datum
-oratimestamptz_gt(PG_FUNCTION_ARGS)
-{
-	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
-	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
-
-	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) > 0);
-}
-
-Datum
-oratimestamptz_le(PG_FUNCTION_ARGS)
-{
-	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
-	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
-
-	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) <= 0);
-}
-
-Datum
-oratimestamptz_ge(PG_FUNCTION_ARGS)
-{
-	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
-	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
-
-	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) >= 0);
-}
-
-/* oratimestamptz vs oradate */
-Datum
-oratimestamptz_eq_oradate(PG_FUNCTION_ARGS)
-{
-	TimestampTz dt1 = PG_GETARG_TIMESTAMPTZ(0);
-	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(1);
-	TimestampTz dt2;
-
-	dt2 = timestamp2timestamptz(timestampVal);
-
-	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) == 0);
-}
-
-Datum
-oratimestamptz_ne_oradate(PG_FUNCTION_ARGS)
-{
-	TimestampTz dt1 = PG_GETARG_TIMESTAMPTZ(0);
-	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(1);
-	TimestampTz dt2;
-
-	dt2 = timestamp2timestamptz(timestampVal);
-
-	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) != 0);
-}
-
-Datum
-oratimestamptz_lt_oradate(PG_FUNCTION_ARGS)
-{
-	TimestampTz dt1 = PG_GETARG_TIMESTAMPTZ(0);
-	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(1);
-	TimestampTz dt2;
-
-	dt2 = timestamp2timestamptz(timestampVal);
-
-	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) < 0);
-}
-
-Datum
-oratimestamptz_gt_oradate(PG_FUNCTION_ARGS)
-{
-	TimestampTz dt1 = PG_GETARG_TIMESTAMPTZ(0);
-	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(1);
-	TimestampTz dt2;
-
-	dt2 = timestamp2timestamptz(timestampVal);
-
-	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) > 0);
-}
-
-Datum
-oratimestamptz_le_oradate(PG_FUNCTION_ARGS)
-{
-	TimestampTz dt1 = PG_GETARG_TIMESTAMPTZ(0);
-	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(1);
-	TimestampTz dt2;
-
-	dt2 = timestamp2timestamptz(timestampVal);
-
-	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) <= 0);
-}
-
-Datum
-oratimestamptz_ge_oradate(PG_FUNCTION_ARGS)
-{
-	TimestampTz dt1 = PG_GETARG_TIMESTAMPTZ(0);
-	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(1);
-	TimestampTz dt2;
-
-	dt2 = timestamp2timestamptz(timestampVal);
-
-	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) >= 0);
-}
-
-/* oratimestamptz vs oratimestamp */
-Datum
-oratimestamptz_eq_oratimestamp(PG_FUNCTION_ARGS)
-{
-	TimestampTz dt1 = PG_GETARG_TIMESTAMPTZ(0);
-	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(1);
-	TimestampTz dt2;
-
-	dt2 = timestamp2timestamptz(timestampVal);
-
-	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) == 0);
-}
-
-Datum
-oratimestamptz_ne_oratimestamp(PG_FUNCTION_ARGS)
-{
-	TimestampTz dt1 = PG_GETARG_TIMESTAMPTZ(0);
-	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(1);
-	TimestampTz dt2;
-
-	dt2 = timestamp2timestamptz(timestampVal);
-
-	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) != 0);
-}
-
-Datum
-oratimestamptz_lt_oratimestamp(PG_FUNCTION_ARGS)
-{
-	TimestampTz dt1 = PG_GETARG_TIMESTAMPTZ(0);
-	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(1);
-	TimestampTz dt2;
-
-	dt2 = timestamp2timestamptz(timestampVal);
-
-	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) < 0);
-}
-
-Datum
-oratimestamptz_gt_oratimestamp(PG_FUNCTION_ARGS)
-{
-	TimestampTz dt1 = PG_GETARG_TIMESTAMPTZ(0);
-	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(1);
-	TimestampTz dt2;
-
-	dt2 = timestamp2timestamptz(timestampVal);
-
-	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) > 0);
-}
-
-Datum
-oratimestamptz_le_oratimestamp(PG_FUNCTION_ARGS)
-{
-	TimestampTz dt1 = PG_GETARG_TIMESTAMPTZ(0);
-	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(1);
-	TimestampTz dt2;
-
-	dt2 = timestamp2timestamptz(timestampVal);
-
-	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) <= 0);
-}
-
-Datum
-oratimestamptz_ge_oratimestamp(PG_FUNCTION_ARGS)
-{
-	TimestampTz dt1 = PG_GETARG_TIMESTAMPTZ(0);
-	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(1);
-	TimestampTz dt2;
-
-	dt2 = timestamp2timestamptz(timestampVal);
-
-	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) >= 0);
-}
-
-/* oratimestamptz vs oratimestampltz */
-Datum
-oratimestamptz_eq_oratimestampltz(PG_FUNCTION_ARGS)
-{
-	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
-	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
-
-	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) == 0);
-}
-
-Datum
-oratimestamptz_ne_oratimestampltz(PG_FUNCTION_ARGS)
-{
-	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
-	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
-
-	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) != 0);
-}
-
-Datum
-oratimestamptz_lt_oratimestampltz(PG_FUNCTION_ARGS)
-{
-	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
-	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
-
-	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) < 0);
-}
-
-Datum
-oratimestamptz_gt_oratimestampltz(PG_FUNCTION_ARGS)
-{
-	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
-	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
-
-	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) > 0);
-}
-
-Datum
-oratimestamptz_le_oratimestampltz(PG_FUNCTION_ARGS)
-{
-	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
-	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
-
-	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) <= 0);
-}
-
-Datum
-oratimestamptz_ge_oratimestampltz(PG_FUNCTION_ARGS)
-{
-	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
-	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
-
-	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) >= 0);
-}
-
-/*****************************************************************************
- *	 Converts a oratimestamptz(n) type to the specified typmod size
- *****************************************************************************/
-Datum
-oratimestamptz(PG_FUNCTION_ARGS)
-{
-	TimestampTz source = PG_GETARG_TIMESTAMPTZ(0);
-	int32		typmod = PG_GETARG_INT32(1);
-
-	/* No work if typmod is invalid */
-	if (typmod == -1)
-		PG_RETURN_TIMESTAMPTZ(source);
-
-	OraAdjustTimestampForTypmod(&source, typmod);
-	PG_RETURN_TIMESTAMPTZ(source);
-}
+COMPARE_TYPES(, SAME_TYPE)
+COMPARE_TYPES(_oradate, LOCAL_TYPE)
+COMPARE_TYPES(_oratimestamp, LOCAL_TYPE)
+COMPARE_TYPES(_oratimestampltz, LTZ_TYPE)
 
 /*****************************************************************************
  *	 B-tree index support procedure
  *****************************************************************************/
-Datum
-oratimestamptz_cmp(PG_FUNCTION_ARGS)
+static int
+oratimestamptz_fastcmp(Datum x, Datum y, SortSupport ssup)
 {
-	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
-	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
+	return timestamp_cmp_internal(OraTimestampTzMoment(x), OraTimestampTzMoment(y));
+}
 
-	PG_RETURN_INT32(timestamp_cmp_internal(dt1, dt2));
+/* The moment itself is the abbreviated key */
+static Datum
+oratimestamptz_abbrev_convert(Datum original, SortSupport ssup)
+{
+	return TimestampTzGetDatum(OraTimestampTzMoment(original));
+}
+
+static bool
+oratimestamptz_abbrev_abort(int memtupcount, SortSupport ssup)
+{
+	return false;
 }
 
 Datum
-oratimestamptz_cmp_oradate(PG_FUNCTION_ARGS)
+oratimestamptz_sortsupport(PG_FUNCTION_ARGS)
 {
-	TimestampTz dt1 = PG_GETARG_TIMESTAMPTZ(0);
-	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(1);
-	TimestampTz dt2;
+	SortSupport ssup = (SortSupport) PG_GETARG_POINTER(0);
 
-	dt2 = timestamp2timestamptz(timestampVal);
-
-	PG_RETURN_INT32(timestamp_cmp_internal(dt1, dt2));
-}
-
-Datum
-oratimestamptz_cmp_oratimestamp(PG_FUNCTION_ARGS)
-{
-	TimestampTz dt1 = PG_GETARG_TIMESTAMPTZ(0);
-	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(1);
-	TimestampTz dt2;
-
-	dt2 = timestamp2timestamptz(timestampVal);
-
-	PG_RETURN_INT32(timestamp_cmp_internal(dt1, dt2));
-}
-
-Datum
-oratimestamptz_cmp_oratimestampltz(PG_FUNCTION_ARGS)
-{
-	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
-	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
-
-	PG_RETURN_INT32(timestamp_cmp_internal(dt1, dt2));
+	ssup->comparator = oratimestamptz_fastcmp;
+	if (ssup->abbreviate)
+	{
+		ssup->comparator = ssup_datum_signed_cmp;
+		ssup->abbrev_converter = oratimestamptz_abbrev_convert;
+		ssup->abbrev_abort = oratimestamptz_abbrev_abort;
+		ssup->abbrev_full_comparator = oratimestamptz_fastcmp;
+	}
+	PG_RETURN_VOID();
 }
 
 /*****************************************************************************
@@ -657,7 +444,15 @@ oratimestamptz_cmp_oratimestampltz(PG_FUNCTION_ARGS)
 Datum
 oratimestamptz_hash(PG_FUNCTION_ARGS)
 {
-	return hashint8(fcinfo);
+	return DirectFunctionCall1(hashint8, Int64GetDatum(PG_GETARG_ORATZ_MOMENT(0)));
+}
+
+Datum
+oratimestamptz_hash_extended(PG_FUNCTION_ARGS)
+{
+	return DirectFunctionCall2(hashint8extended,
+							   Int64GetDatum(PG_GETARG_ORATZ_MOMENT(0)),
+							   PG_GETARG_DATUM(1));
 }
 
 /*****************************************************************************
@@ -666,92 +461,296 @@ oratimestamptz_hash(PG_FUNCTION_ARGS)
 Datum
 oratimestamptz_larger(PG_FUNCTION_ARGS)
 {
-	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
-	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
-	Timestamp	result;
+	OraTimestampTz dt1 = PG_GETARG_ORATIMESTAMPTZ(0);
+	OraTimestampTz dt2 = PG_GETARG_ORATIMESTAMPTZ(1);
 
-	if (timestamp_cmp_internal(dt1, dt2) > 0)
-		result = dt1;
-	else
-		result = dt2;
-	PG_RETURN_TIMESTAMP(result);
+	PG_RETURN_ORATIMESTAMPTZ(timestamp_cmp_internal(dt1.moment, dt2.moment) >= 0 ? dt1 : dt2);
 }
 
 Datum
 oratimestamptz_smaller(PG_FUNCTION_ARGS)
 {
-	Timestamp	dt1 = PG_GETARG_TIMESTAMP(0);
-	Timestamp	dt2 = PG_GETARG_TIMESTAMP(1);
-	Timestamp	result;
+	OraTimestampTz dt1 = PG_GETARG_ORATIMESTAMPTZ(0);
+	OraTimestampTz dt2 = PG_GETARG_ORATIMESTAMPTZ(1);
 
-	/* use timestamp_cmp_internal to be sure this agrees with comparisons */
-	if (timestamp_cmp_internal(dt1, dt2) < 0)
-		result = dt1;
-	else
-		result = dt2;
-	PG_RETURN_TIMESTAMP(result);
+	PG_RETURN_ORATIMESTAMPTZ(timestamp_cmp_internal(dt1.moment, dt2.moment) <= 0 ? dt1 : dt2);
 }
 
 /*****************************************************************************
  *	 Cast Function															 *
  *****************************************************************************/
 
-/* oratimestamptz_oradate()
- * Convert oratimestamptz to oradate
- */
+/* To the precision of the typmod */
+Datum
+oratimestamptz(PG_FUNCTION_ARGS)
+{
+	int32		typmod = PG_GETARG_INT32(1);
+
+	PG_RETURN_ORATIMESTAMPTZ(adjust_precision(PG_GETARG_ORATIMESTAMPTZ(0), typmod));
+}
+
+/* DATE and TIMESTAMP get the date and time in the time zone of the value */
 Datum
 oratimestamptz_oradate(PG_FUNCTION_ARGS)
 {
-	TimestampTz timestamp = PG_GETARG_TIMESTAMPTZ(0);
-	Timestamp	result;
-	struct pg_tm tt,
-			   *tm = &tt;
-	fsec_t		fsec;
-	int			tz;
+	Timestamp	result = ora_timestamptz_local(PG_GETARG_ORATIMESTAMPTZ(0));
 
-	if (TIMESTAMP_NOT_FINITE(timestamp))
-		result = timestamp;
-	else
-	{
-		if (timestamp2tm(timestamp, &tz, tm, &fsec, NULL, NULL) != 0)
-			ereport(ERROR,
-					(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-					 errmsg("timestamp out of range")));
-		if (tm2timestamp(tm, 0, NULL, &result) != 0)
-			ereport(ERROR,
-					(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-					 errmsg("timestamp out of range")));
-	}
-	PG_RETURN_TIMESTAMP(result);
+	PG_RETURN_TIMESTAMP(timestamp_to_seconds(result));
 }
 
-
-/*
- * oratimestamptz_oratimestamp()
- * Convert oratimestamptz to oratimestamp
- */
 Datum
 oratimestamptz_oratimestamp(PG_FUNCTION_ARGS)
 {
-	TimestampTz timestamp = PG_GETARG_TIMESTAMPTZ(0);
-	Timestamp	result;
-	struct pg_tm tt,
-			   *tm = &tt;
-	fsec_t		fsec;
-	int			tz;
+	PG_RETURN_TIMESTAMP(ora_timestamptz_local(PG_GETARG_ORATIMESTAMPTZ(0)));
+}
 
-	if (TIMESTAMP_NOT_FINITE(timestamp))
-		result = timestamp;
+/* from DATE and TIMESTAMP, in the time zone of the session */
+Datum
+oradate_oratimestamptz(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_ORATIMESTAMPTZ(ora_timestamptz_from_session(PG_GETARG_TIMESTAMP(0)));
+}
+
+Datum
+oratimestamp_oratimestamptz(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_ORATIMESTAMPTZ(ora_timestamptz_from_session(PG_GETARG_TIMESTAMP(0)));
+}
+
+/* to and from TIMESTAMP WITH LOCAL TIME ZONE and PostgreSQL's timestamptz */
+Datum
+oratimestamptz_timestamptz(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_TIMESTAMPTZ(PG_GETARG_ORATZ_MOMENT(0));
+}
+
+Datum
+timestamptz_oratimestamptz(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_ORATIMESTAMPTZ(ora_timestamptz_at_session(PG_GETARG_TIMESTAMPTZ(0)));
+}
+
+/*****************************************************************************
+ *	 AT TIME ZONE
+ *****************************************************************************/
+static int32
+interval_to_zone(Interval *interval)
+{
+	int64		seconds = interval->time / USECS_PER_SEC;
+
+	if (INTERVAL_NOT_FINITE(interval) || interval->month != 0 ||
+		interval->day != 0 || interval->time % USECS_PER_SEC != 0 ||
+		seconds <= -ORA_TZ_OFFSET_LIMIT || seconds >= ORA_TZ_OFFSET_LIMIT)
+		ereport(ERROR,
+				(ora_errcode(1882),
+				 errmsg("ORA-01882: timezone region not found")));
+	return (int32) seconds;
+}
+
+/* The same moment in another time zone */
+Datum
+oratimestamptz_at_zone(PG_FUNCTION_ARGS)
+{
+	OraTimestampTz value = PG_GETARG_ORATIMESTAMPTZ(1);
+
+	value.zone = ora_tz_parse(text_to_cstring(PG_GETARG_TEXT_PP(0)));
+	PG_RETURN_ORATIMESTAMPTZ(value);
+}
+
+Datum
+oratimestamptz_at_interval(PG_FUNCTION_ARGS)
+{
+	OraTimestampTz value = PG_GETARG_ORATIMESTAMPTZ(1);
+
+	value.zone = interval_to_zone(PG_GETARG_INTERVAL_P(0));
+	PG_RETURN_ORATIMESTAMPTZ(value);
+}
+
+/* TIMESTAMP is in the time zone of the session */
+Datum
+oratimestamp_at_zone(PG_FUNCTION_ARGS)
+{
+	OraTimestampTz value = ora_timestamptz_from_session(PG_GETARG_TIMESTAMP(1));
+
+	value.zone = ora_tz_parse(text_to_cstring(PG_GETARG_TEXT_PP(0)));
+	PG_RETURN_ORATIMESTAMPTZ(value);
+}
+
+Datum
+oratimestamp_at_interval(PG_FUNCTION_ARGS)
+{
+	OraTimestampTz value = ora_timestamptz_from_session(PG_GETARG_TIMESTAMP(1));
+
+	value.zone = interval_to_zone(PG_GETARG_INTERVAL_P(0));
+	PG_RETURN_ORATIMESTAMPTZ(value);
+}
+
+/*****************************************************************************
+ *	 EXTRACT
+ *****************************************************************************/
+
+/* The parts of date and time are those in UTC */
+Datum
+ora_extract_timestamptz(PG_FUNCTION_ARGS)
+{
+	char	   *field = text_to_cstring(PG_GETARG_TEXT_PP(0));
+	OraTimestampTz value = PG_GETARG_ORATIMESTAMPTZ(1);
+	int			offset = ora_timestamptz_offset(value, NULL);
+
+	if (pg_strcasecmp(field, "timezone") == 0)
+		PG_RETURN_NUMERIC(int64_to_numeric(offset));
+	if (pg_strcasecmp(field, "timezone_hour") == 0)
+		PG_RETURN_NUMERIC(int64_to_numeric(offset / SECS_PER_HOUR));
+	if (pg_strcasecmp(field, "timezone_minute") == 0)
+		PG_RETURN_NUMERIC(int64_to_numeric(offset % SECS_PER_HOUR / SECS_PER_MINUTE));
+	return DirectFunctionCall2(extract_timestamp, PG_GETARG_DATUM(0),
+							   TimestampGetDatum(value.moment));
+}
+
+/* TIMEZONE_REGION and TIMEZONE_ABBR, which a value with an offset doesn't have */
+Datum
+ora_extract_timezone(PG_FUNCTION_ARGS)
+{
+	char	   *field = text_to_cstring(PG_GETARG_TEXT_PP(0));
+	OraTimestampTz value = PG_GETARG_ORATIMESTAMPTZ(1);
+	const char *result = NULL;
+
+	if (pg_strcasecmp(field, "timezone_region") == 0)
+		result = ORA_TZ_IS_REGION(value.zone) ? ora_tz_region_name(value.zone) : "UNKNOWN";
 	else
 	{
-		if (timestamp2tm(timestamp, &tz, tm, &fsec, NULL, NULL) != 0)
-			ereport(ERROR,
-					(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-					 errmsg("timestamp out of range")));
-		if (tm2timestamp(tm, fsec, NULL, &result) != 0)
-			ereport(ERROR,
-					(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-					 errmsg("timestamp out of range")));
+		(void) ora_timestamptz_offset(value, &result);
+		if (result == NULL || !isalpha((unsigned char) *result))
+			result = "UNK";
 	}
-	PG_RETURN_TIMESTAMP(result);
+	PG_RETURN_TEXT_P(cstring_to_text(result));
+}
+
+/*****************************************************************************
+ *	 Arithmetic
+ *****************************************************************************/
+
+/*
+ * All parts of the interval are added to the date and time in UTC.  So the hour
+ * in the time zone of the value can change.
+ */
+static OraTimestampTz
+add_interval(OraTimestampTz value, const Interval *span)
+{
+	if (TIMESTAMP_NOT_FINITE(value.moment))
+		return value;
+
+	if (span->month != 0)
+	{
+		Interval	months = {.month = span->month};
+
+		value.moment = DatumGetTimestamp(DirectFunctionCall2(oratimestamp_pl_interval,
+															 TimestampGetDatum(value.moment),
+															 IntervalPGetDatum(&months)));
+	}
+	if (pg_add_s64_overflow(value.moment, span->day * USECS_PER_DAY, &value.moment) ||
+		pg_add_s64_overflow(value.moment, span->time, &value.moment) ||
+		!IS_VALID_TIMESTAMP(value.moment))
+		ereport(ERROR,
+				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
+				 errmsg("timestamp out of range")));
+	return value;
+}
+
+Datum
+oratimestamptz_add_interval(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_ORATIMESTAMPTZ(add_interval(PG_GETARG_ORATIMESTAMPTZ(0),
+										  PG_GETARG_INTERVAL_P(1)));
+}
+
+Datum
+interval_add_oratimestamptz(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_ORATIMESTAMPTZ(add_interval(PG_GETARG_ORATIMESTAMPTZ(1),
+										  PG_GETARG_INTERVAL_P(0)));
+}
+
+Datum
+oratimestamptz_subtract_interval(PG_FUNCTION_ARGS)
+{
+	Interval   *span = PG_GETARG_INTERVAL_P(1);
+	Interval	negative;
+
+	negative.month = -span->month;
+	negative.day = -span->day;
+	negative.time = -span->time;
+	PG_RETURN_ORATIMESTAMPTZ(add_interval(PG_GETARG_ORATIMESTAMPTZ(0), &negative));
+}
+
+/* With a number of days, the result is a DATE */
+static Timestamp
+add_days(OraTimestampTz value, Numeric days, int sign)
+{
+	Timestamp	result = timestamp_to_seconds(ora_timestamptz_local(value));
+	float8		usecs;
+
+	if (TIMESTAMP_NOT_FINITE(result))
+		return result;
+	usecs = DatumGetFloat8(DirectFunctionCall1(numeric_float8, NumericGetDatum(days)));
+	return result + sign * rint(usecs * USECS_PER_DAY);
+}
+
+Datum
+oratimestamptz_pl_number(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_TIMESTAMP(add_days(PG_GETARG_ORATIMESTAMPTZ(0), PG_GETARG_NUMERIC(1), 1));
+}
+
+Datum
+number_pl_oratimestamptz(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_TIMESTAMP(add_days(PG_GETARG_ORATIMESTAMPTZ(1), PG_GETARG_NUMERIC(0), 1));
+}
+
+Datum
+oratimestamptz_mi_number(PG_FUNCTION_ARGS)
+{
+	PG_RETURN_TIMESTAMP(add_days(PG_GETARG_ORATIMESTAMPTZ(0), PG_GETARG_NUMERIC(1), -1));
+}
+
+/* The difference of two moments */
+static Datum
+subtract(TimestampTz dt1, TimestampTz dt2)
+{
+	return DirectFunctionCall2(oratimestamp_mi, TimestampTzGetDatum(dt1),
+							   TimestampTzGetDatum(dt2));
+}
+
+Datum
+oratimestamptz_mi(PG_FUNCTION_ARGS)
+{
+	return subtract(PG_GETARG_ORATZ_MOMENT(0), PG_GETARG_ORATZ_MOMENT(1));
+}
+
+Datum
+oratimestamptz_mi_oratimestampltz(PG_FUNCTION_ARGS)
+{
+	return subtract(PG_GETARG_ORATZ_MOMENT(0), PG_GETARG_TIMESTAMPTZ(1));
+}
+
+Datum
+oratimestampltz_mi_oratimestamptz(PG_FUNCTION_ARGS)
+{
+	return subtract(PG_GETARG_TIMESTAMPTZ(0), PG_GETARG_ORATZ_MOMENT(1));
+}
+
+/* DATE and TIMESTAMP are in the time zone of the session */
+Datum
+oratimestamptz_mi_oradatetime(PG_FUNCTION_ARGS)
+{
+	return subtract(PG_GETARG_ORATZ_MOMENT(0),
+					SESSION_MOMENT(PG_GETARG_TIMESTAMP(1)));
+}
+
+Datum
+oradatetime_mi_oratimestamptz(PG_FUNCTION_ARGS)
+{
+	return subtract(SESSION_MOMENT(PG_GETARG_TIMESTAMP(0)),
+					PG_GETARG_ORATZ_MOMENT(1));
 }

@@ -762,7 +762,7 @@ STABLE;
 
 CREATE FUNCTION sys.systimestamp()
 RETURNS sys.oratimestamptz
-AS 'MODULE_PATHNAME','ora_current_timestamp'
+AS 'MODULE_PATHNAME','ora_systimestamp'
 LANGUAGE C
 STRICT
 PARALLEL SAFE

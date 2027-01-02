@@ -94,7 +94,6 @@ static const struct
 	const char *name;
 	const char *value;
 }			fixed_settings[] = {
-	{"error_on_overlap_time", "FALSE"},
 	{"flagger", "OFF"},
 	{"global_names", "FALSE"},
 	{"nls_nchar_conv_excp", "FALSE"},
@@ -616,6 +615,8 @@ ExecAlterSession(List *settings)
 						 errdetail("The supported values are: %s.", "BINARY, LINGUISTIC")));
 			set_option("nls_comp", is_order ? "BINARY" : "LINGUISTIC");
 		}
+		else if (pg_strcasecmp(stmt->name, "error_on_overlap_time") == 0)
+			set_option("error_on_overlap_time", single_value(stmt));
 		else if (pg_strcasecmp(stmt->name, "time_zone") == 0)
 			set_time_zone(single_value(stmt));
 		else if (pg_strcasecmp(stmt->name, "current_schema") == 0)

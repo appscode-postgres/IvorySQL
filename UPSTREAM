@@ -44,6 +44,10 @@ How to take in newer changes
 4. Set CATALOG_VERSION_NO higher than in both versions.  Change the commit at the
    top of this file to $new, and run autoconf if configure.ac has changed.
 
+   If src/timezone/data/tzdata.zi has changed, run
+   src/tools/ora_nls/update-ora-tz-regions.pl, which adds new regions for
+   Oracle's TIMESTAMP WITH TIME ZONE.
+
 5. Run all tests in both modes.  Expected files of src/oracle_test should only
    change in the way that the files of src/test do.
 

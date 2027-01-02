@@ -85,7 +85,9 @@
 #include "utils/memutils.h"
 #include "utils/numeric.h"
 #include "utils/ora_compatible.h"
+#include "utils/ora_errnum.h"
 #include "utils/ora_nls.h"
+#include "utils/ora_timestamptz.h"
 #include "utils/pg_locale.h"
 #include "utils/snapmgr.h"
 #include "varatt.h"
@@ -97,6 +99,7 @@
 #define DCH_FLAG		0x1		/* DATE-TIME flag	*/
 #define NUM_FLAG		0x2		/* NUMBER flag	*/
 #define STD_FLAG		0x4		/* STANDARD flag	*/
+#define ORA_FLAG		0x8		/* format elements of Oracle */
 
 /*
  * KeyWord Index (ascii from position 32 (' ') to 126 (~))
@@ -396,6 +399,7 @@ typedef struct
 	char		str[DCH_CACHE_SIZE + 1];
 	bool		std;
 	bool		ora;			/* made with the elements of Oracle? */
+	int			mode;			/* compatible_db when it was made */
 	bool		valid;
 	int			age;
 } DCHCacheEntry;
@@ -459,7 +463,8 @@ typedef struct
 	int			gmtoffset;		/* GMT offset of fixed-offset zone abbrev */
 	pg_tz	   *tzp;			/* pg_tz for dynamic abbrev */
 	const char *abbrev;			/* dynamic abbrev */
-	pg_tz	   *region;			/* time zone region from TZR */
+	char	   *region;			/* time zone region from TZR */
+	char	   *region_abbrev;	/* its abbreviation from TZD */
 } TmFromChar;
 
 /* 31 December 9999 */
@@ -520,6 +525,8 @@ do { \
 	tmtcFsec(_X) = 0; \
 	tmtcTzn(_X) = NULL; \
 	(_X)->fsec_digits = MAX_TIMESTAMP_PRECISION; \
+	(_X)->region = NULL; \
+	(_X)->ora_type = false; \
 } while(0)
 
 /*
@@ -1123,7 +1130,7 @@ typedef struct NUMProc
  * Functions
  */
 static const KeyWord *index_seq_search(const char *str, const KeyWord *kw,
-									   const int *index);
+									   const int *index, uint32 flags);
 static const KeySuffix *suff_search(const char *str, const KeySuffix *suf, enum KeySuffixType type);
 static bool is_separator_char(const char *str);
 static void NUMDesc_prepare(NUMDesc *num, FormatNode *n);
@@ -1179,9 +1186,10 @@ static char *NUM_processor(FormatNode *node, NUMDesc *Num, char *inout,
 static char *ora_NUM_processor(FormatNode *node, NUMDesc *Num, char *inout,
 		   char *number, int from_char_input_len, int to_char_out_pre_spaces,
 			  int sign, bool is_to_char, Oid collid);
-static DCHCacheEntry *DCH_cache_getnew(const char *str, bool std);
-static DCHCacheEntry *DCH_cache_search(const char *str, bool std);
-static DCHCacheEntry *DCH_cache_fetch(const char *str, bool std);
+static uint32 datetime_format_flags(bool ora_type, bool std);
+static DCHCacheEntry *DCH_cache_getnew(const char *str, uint32 flags);
+static DCHCacheEntry *DCH_cache_search(const char *str, uint32 flags);
+static DCHCacheEntry *DCH_cache_fetch(const char *str, uint32 flags);
 static NUMCacheEntry *NUM_cache_getnew(const char *str);
 static NUMCacheEntry *NUM_cache_search(const char *str);
 static NUMCacheEntry *NUM_cache_fetch(const char *str);
@@ -1196,7 +1204,8 @@ static int ivy_getnumlength(const char *in);
  * (can't be used binary search in format parsing)
  */
 static const KeyWord *
-index_seq_search(const char *str, const KeyWord *kw, const int *index)
+index_seq_search(const char *str, const KeyWord *kw, const int *index,
+				 uint32 flags)
 {
 	int			poz;
 	KeyWord *temk = NULL;
@@ -1215,7 +1224,7 @@ index_seq_search(const char *str, const KeyWord *kw, const int *index)
 			 * makes sense only before a fraction.
 			 */
 			if (kw == DCH_keywords &&
-				((ORA_PARSER != compatible_db &&
+				(((flags & ORA_FLAG) == 0 &&
 				  (k->id == DCH_X || k->id == DCH_TZR || k->id == DCH_TZD ||
 				   k->id == DCH_DL || k->id == DCH_DS || k->id == DCH_TS ||
 				   k->id == DCH_EE || k->id == DCH_E)) ||
@@ -1535,7 +1544,7 @@ parse_format(FormatNode *node, const char *str, const KeyWord *kw,
 		/*
 		 * Keyword
 		 */
-		if (*str && (n->key = index_seq_search(str, kw, index)) != NULL)
+		if (*str && (n->key = index_seq_search(str, kw, index, flags)) != NULL)
 		{
 			n->type = NODE_TYPE_ACTION;
 			n->suffix = suffix;
@@ -2277,6 +2286,22 @@ adjust_partial_year_to_2020(int year)
 		return year;
 }
 
+/* The offset of the operating system's time zone in seconds, east of Greenwich */
+int
+GetOraSystemOffset(TimestampTz moment)
+{
+#ifdef WIN32
+	long		west;
+
+	_get_timezone(&west);
+	return -west;
+#else
+	time_t		t = (time_t) timestamptz_to_time_t(moment);
+
+	return localtime(&t)->tm_gmtoff;
+#endif
+}
+
 /*
  * GetOraSysdate
  *		Get the date and time that SYSDATE returns
@@ -2289,20 +2314,9 @@ GetOraSysdate(struct pg_tm *tm)
 {
 	TimestampTz now = GetStatementClockTimestamp();
 	fsec_t		fsec;
-	int64		offset;
 
-#ifdef WIN32
-	long		west;
-
-	_get_timezone(&west);
-	offset = -west;
-#else
-	time_t		t = (time_t) timestamptz_to_time_t(now);
-
-	offset = localtime(&t)->tm_gmtoff;
-#endif
-
-	if (timestamp2tm(now + offset * USECS_PER_SEC, NULL, tm, &fsec, NULL, NULL) != 0)
+	if (timestamp2tm(now + GetOraSystemOffset(now) * USECS_PER_SEC, NULL, tm,
+					 &fsec, NULL, NULL) != 0)
 		ereport(ERROR,
 				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
 				 errmsg("timestamp out of range")));
@@ -3740,12 +3754,18 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 				break;
 			case DCH_TZR:
 
-				/*
-				 * The values don't know the region that they were entered
-				 * with, so this is the offset, as Oracle writes it for values
-				 * without a region.
-				 */
+				/* the offset for values without a region */
 				INVALID_FOR_INTERVAL;
+				if (in->region)
+				{
+					if (strlen(in->region) > n->key->len * DCH_MAX_ITEM_SIZ)
+						ereport(ERROR,
+								(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
+								 errmsg("time zone format value too long")));
+					strcpy(s, in->region);
+					s += strlen(s);
+					break;
+				}
 				sprintf(s, "%c%02d:%02d",
 						(tm->tm_gmtoff >= 0) ? '+' : '-',
 						abs((int) tm->tm_gmtoff) / SECS_PER_HOUR,
@@ -4835,14 +4855,11 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					size_t		zonelen = strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_/+-");
 					char	   *zone = pnstrdup(s, zonelen);
 
-					/* with digits, it could be a POSIX time zone such as foo5 */
-					if (strpbrk(zone, "0123456789+") == NULL ||
-						pg_strncasecmp(zone, "Etc/", 4) == 0)
-						out->region = pg_tzset(zone);
-					if (out->region == NULL || !pg_tz_acceptable(out->region))
+					if (ora_tz_find_region(zone) < 0)
 						ereport(ERROR,
 								(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 								 errmsg("ORA-01882: timezone region not found")));
+					out->region = zone;
 					out->tzsign = 0;
 					s += zonelen;
 					break;
@@ -4867,9 +4884,16 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 				}
 				break;
 			case DCH_TZD:
-				ereport(ERROR,
-						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-						 errmsg("the format element TZD is only supported in TO_CHAR")));
+				{
+					size_t		abbrevlen = strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
+
+					if (abbrevlen == 0)
+						ereport(ERROR,
+								(ora_errcode(1857),
+								 errmsg("ORA-01857: not a valid time zone")));
+					out->region_abbrev = pnstrdup(s, abbrevlen);
+					s += abbrevlen;
+				}
 				break;
 			case DCH_tz:
 			case DCH_TZ:
@@ -5545,11 +5569,12 @@ ora_check_datetime_format(const char *fmt)
 	{
 		FormatNode *format = palloc_array(FormatNode, len + 1);
 
-		parse_format(format, fmt, DCH_keywords, DCH_suff, DCH_index, DCH_FLAG, NULL);
+		parse_format(format, fmt, DCH_keywords, DCH_suff, DCH_index,
+					 datetime_format_flags(true, false), NULL);
 		pfree(format);
 	}
 	else
-		(void) DCH_cache_fetch(fmt, false);
+		(void) DCH_cache_fetch(fmt, datetime_format_flags(true, false));
 }
 
 /*
@@ -5676,9 +5701,25 @@ DCH_datetime_type(FormatNode *node)
 	return flags;
 }
 
+/*
+ * Flags for parse_format().  Only Oracle mode has the elements of Oracle, but
+ * the formats for Oracle's types can have them in both modes.
+ */
+static uint32
+datetime_format_flags(bool ora_type, bool std)
+{
+	uint32		flags = DCH_FLAG;
+
+	if (ora_type || ORA_PARSER == compatible_db)
+		flags |= ORA_FLAG;
+	if (std)
+		flags |= STD_FLAG;
+	return flags;
+}
+
 /* select a DCHCacheEntry to hold the given format picture */
 static DCHCacheEntry *
-DCH_cache_getnew(const char *str, bool std)
+DCH_cache_getnew(const char *str, uint32 flags)
 {
 	DCHCacheEntry *ent;
 
@@ -5714,8 +5755,9 @@ DCH_cache_getnew(const char *str, bool std)
 #endif
 		old->valid = false;
 		strlcpy(old->str, str, DCH_CACHE_SIZE + 1);
-		old->std = std;
-		old->ora = (ORA_PARSER == compatible_db);
+		old->std = (flags & STD_FLAG) != 0;
+		old->ora = (flags & ORA_FLAG) != 0;
+		old->mode = compatible_db;
 		old->age = (++DCHCounter);
 		/* caller is expected to fill format, then set valid */
 		return old;
@@ -5730,8 +5772,9 @@ DCH_cache_getnew(const char *str, bool std)
 			MemoryContextAllocZero(TopMemoryContext, sizeof(DCHCacheEntry));
 		ent->valid = false;
 		strlcpy(ent->str, str, DCH_CACHE_SIZE + 1);
-		ent->std = std;
-		ent->ora = (ORA_PARSER == compatible_db);
+		ent->std = (flags & STD_FLAG) != 0;
+		ent->ora = (flags & ORA_FLAG) != 0;
+		ent->mode = compatible_db;
 		ent->age = (++DCHCounter);
 		/* caller is expected to fill format, then set valid */
 		++n_DCHCache;
@@ -5741,7 +5784,7 @@ DCH_cache_getnew(const char *str, bool std)
 
 /* look for an existing DCHCacheEntry matching the given format picture */
 static DCHCacheEntry *
-DCH_cache_search(const char *str, bool std)
+DCH_cache_search(const char *str, uint32 flags)
 {
 	/* Ensure we can advance DCHCounter below */
 	DCH_prevent_counter_overflow();
@@ -5750,8 +5793,10 @@ DCH_cache_search(const char *str, bool std)
 	{
 		DCHCacheEntry *ent = DCHCache[i];
 
-		if (ent->valid && strcmp(ent->str, str) == 0 && ent->std == std &&
-			ent->ora == (ORA_PARSER == compatible_db))
+		if (ent->valid && strcmp(ent->str, str) == 0 &&
+			ent->std == ((flags & STD_FLAG) != 0) &&
+			ent->ora == ((flags & ORA_FLAG) != 0) &&
+			ent->mode == compatible_db)
 		{
 			ent->age = (++DCHCounter);
 			return ent;
@@ -5763,21 +5808,21 @@ DCH_cache_search(const char *str, bool std)
 
 /* Find or create a DCHCacheEntry for the given format picture */
 static DCHCacheEntry *
-DCH_cache_fetch(const char *str, bool std)
+DCH_cache_fetch(const char *str, uint32 flags)
 {
 	DCHCacheEntry *ent;
 
-	if ((ent = DCH_cache_search(str, std)) == NULL)
+	if ((ent = DCH_cache_search(str, flags)) == NULL)
 	{
 		/*
 		 * Not in the cache, must run parser and save a new format-picture to
 		 * the cache.  Do not mark the cache entry valid until parsing
 		 * succeeds.
 		 */
-		ent = DCH_cache_getnew(str, std);
+		ent = DCH_cache_getnew(str, flags);
 
 		parse_format(ent->format, str, DCH_keywords, DCH_suff, DCH_index,
-					 DCH_FLAG | (std ? STD_FLAG : 0), NULL);
+					 flags, NULL);
 
 		ent->valid = true;
 	}
@@ -5797,6 +5842,7 @@ datetime_to_char_body(TmToChar *tmtc, const text *fmt, bool is_interval, Oid col
 	char	   *fmt_str,
 			   *result;
 	bool		incache;
+	uint32		flags = datetime_format_flags(tmtc->ora_type, false);
 	size_t		fmt_len;
 	text	   *res;
 
@@ -5809,7 +5855,7 @@ datetime_to_char_body(TmToChar *tmtc, const text *fmt, bool is_interval, Oid col
 	/*
 	 * Allocate workspace for result as C string
 	 */
-	result = palloc(mul_size(fmt_len, ORA_PARSER == compatible_db ?
+	result = palloc(mul_size(fmt_len, (flags & ORA_FLAG) != 0 ?
 							 ora_max_item_size() : DCH_MAX_ITEM_SIZ) + 1);
 	*result = '\0';
 
@@ -5824,14 +5870,14 @@ datetime_to_char_body(TmToChar *tmtc, const text *fmt, bool is_interval, Oid col
 		format = palloc_array(FormatNode, fmt_len + 1);
 
 		parse_format(format, fmt_str, DCH_keywords,
-					 DCH_suff, DCH_index, DCH_FLAG, NULL);
+					 DCH_suff, DCH_index, flags, NULL);
 	}
 	else
 	{
 		/*
 		 * Use cache buffers
 		 */
-		DCHCacheEntry *ent = DCH_cache_fetch(fmt_str, false);
+		DCHCacheEntry *ent = DCH_cache_fetch(fmt_str, flags);
 
 		incache = true;
 		format = ent->format;
@@ -5947,8 +5993,30 @@ timestamptz_to_char(PG_FUNCTION_ARGS)
 }
 
 
+/* TZR writes regions in capitals */
+static char *
+region_in_capitals(int32 zone)
+{
+	return asc_toupper_z(ora_tz_region_name(zone));
+}
+
+static text *
+ora_tm_to_char(TmToChar *tmtc, struct pg_tm *tt, const text *fmt, Oid collid)
+{
+	int			thisdate = date2j(tt->tm_year, tt->tm_mon, tt->tm_mday);
+
+	tmtc->ora_type = true;
+
+	/* calculate wday and yday, because timestamp2tm doesn't */
+	tt->tm_wday = (thisdate + 1) % 7;
+	tt->tm_yday = thisdate - date2j(tt->tm_year, 1, 1) + 1;
+	COPY_tm(tmtcTm(tmtc), tt);
+
+	return datetime_to_char_body(tmtc, fmt, false, collid);
+}
+
 /*
- * TO_CHAR for Oracle's types TIMESTAMP and, if tz, TIMESTAMP WITH (LOCAL) TIME
+ * TO_CHAR for Oracle's types TIMESTAMP and, if tz, TIMESTAMP WITH LOCAL TIME
  * ZONE.  FF stands for this number of digits.  The result is NULL if the format
  * is empty or the value is infinite.
  */
@@ -5958,7 +6026,6 @@ ora_timestamp_to_char(int64 value, bool tz, const text *fmt, int digits, Oid col
 	TmToChar	tmtc;
 	int			offset;
 	struct pg_tm tt;
-	int			thisdate;
 
 	if (VARSIZE_ANY_EXHDR(fmt) <= 0)
 		return NULL;
@@ -5977,15 +6044,57 @@ ora_timestamp_to_char(int64 value, bool tz, const text *fmt, int digits, Oid col
 		ereport(ERROR,
 				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
 				 errmsg("timestamp out of range")));
+	if (tz)
+	{
+		int32		zone = ora_tz_of(session_timezone, value);
 
-	/* calculate wday and yday, because timestamp2tm doesn't */
-	thisdate = date2j(tt.tm_year, tt.tm_mon, tt.tm_mday);
-	tt.tm_wday = (thisdate + 1) % 7;
-	tt.tm_yday = thisdate - date2j(tt.tm_year, 1, 1) + 1;
+		if (ORA_TZ_IS_REGION(zone))
+			tmtc.region = region_in_capitals(zone);
+	}
+	return ora_tm_to_char(&tmtc, &tt, fmt, collid);
+}
 
-	COPY_tm(tmtcTm(&tmtc), &tt);
+/*
+ * The same for TIMESTAMP WITH TIME ZONE, whose values have their own time zone.
+ * If !show_region, TZR stands for the offset also if the value has a region.
+ */
+text *
+ora_timestamptz_to_char(OraTimestampTz value, const text *fmt, int digits,
+						bool show_region, Oid collid)
+{
+	TmToChar	tmtc;
+	struct pg_tm tt;
 
-	return datetime_to_char_body(&tmtc, fmt, false, collid);
+	if (VARSIZE_ANY_EXHDR(fmt) <= 0)
+		return NULL;
+	if (TIMESTAMP_NOT_FINITE(value.moment))
+	{
+		if (ORA_PARSER == compatible_db)
+			elog(ERROR, "the infinite value isn't supported by \"to_char\"");
+		return NULL;
+	}
+
+	ORA_ZERO_tmtc(&tmtc);
+	tmtc.fsec_digits = digits;
+
+	if (timestamp2tm(ora_timestamptz_local(value), NULL, &tt, &tmtcFsec(&tmtc),
+					 NULL, NULL) != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
+				 errmsg("timestamp out of range")));
+	tt.tm_gmtoff = ora_timestamptz_offset(value, &tmtcTzn(&tmtc));
+	if (tmtcTzn(&tmtc) == NULL)
+	{
+		/* as the abbreviations of PostgreSQL's time zones with an offset */
+		int			minutes = abs((int) tt.tm_gmtoff) % SECS_PER_HOUR / SECS_PER_MINUTE;
+
+		tmtcTzn(&tmtc) = psprintf(minutes ? "%c%02d:%02d" : "%c%02d",
+								  tt.tm_gmtoff >= 0 ? '+' : '-',
+								  abs((int) tt.tm_gmtoff) / SECS_PER_HOUR, minutes);
+	}
+	if (ORA_TZ_IS_REGION(value.zone) && show_region)
+		tmtc.region = region_in_capitals(value.zone);
+	return ora_tm_to_char(&tmtc, &tt, fmt, collid);
 }
 
 /*
@@ -6025,9 +6134,12 @@ ora_argument_digits(FunctionCallInfo fcinfo)
 /*
  * The output function of these types.  It can have the typmod as a second
  * argument, see OutputFunctionCallWithTypmod().
+ *
+ * Clients in PostgreSQL mode expect offsets in timestamps, and not the names of
+ * time zones.
  */
 char *
-ora_timestamp_output(FunctionCallInfo fcinfo, bool tz, const char *fmt)
+ora_timestamp_output(FunctionCallInfo fcinfo, Oid type, const char *fmt)
 {
 	int			digits;
 	text	   *result;
@@ -6039,8 +6151,14 @@ ora_timestamp_output(FunctionCallInfo fcinfo, bool tz, const char *fmt)
 	else
 		digits = MAX_TIMESTAMP_PRECISION;
 
-	result = ora_timestamp_to_char(PG_GETARG_INT64(0), tz, cstring_to_text(fmt),
-								   digits, InvalidOid);
+	if (type == ORATIMESTAMPTZOID)
+		result = ora_timestamptz_to_char(PG_GETARG_ORATIMESTAMPTZ(0),
+										 cstring_to_text(fmt), digits,
+										 compatible_db == ORA_PARSER, InvalidOid);
+	else
+		result = ora_timestamp_to_char(PG_GETARG_INT64(0),
+									   type == ORATIMESTAMPLTZOID,
+									   cstring_to_text(fmt), digits, InvalidOid);
 	if (result == NULL)
 		ereport(ERROR,
 				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
@@ -6361,14 +6479,16 @@ datetime_format_has_tz(const char *fmt_str)
 		format = palloc_array(FormatNode, fmt_len + 1);
 
 		parse_format(format, fmt_str, DCH_keywords,
-					 DCH_suff, DCH_index, DCH_FLAG, NULL);
+					 DCH_suff, DCH_index, datetime_format_flags(false, false),
+					 NULL);
 	}
 	else
 	{
 		/*
 		 * Use cache buffers
 		 */
-		DCHCacheEntry *ent = DCH_cache_fetch(fmt_str, false);
+		DCHCacheEntry *ent = DCH_cache_fetch(fmt_str,
+											 datetime_format_flags(false, false));
 
 		incache = true;
 		format = ent->format;
@@ -6448,14 +6568,15 @@ do_to_timestamp(const text *date_txt, const text *fmt, Oid collid, bool std,
 			format = palloc_array(FormatNode, fmt_len + 1);
 
 			parse_format(format, fmt_str, DCH_keywords, DCH_suff, DCH_index,
-						 DCH_FLAG | (std ? STD_FLAG : 0), NULL);
+						 datetime_format_flags(false, std), NULL);
 		}
 		else
 		{
 			/*
 			 * Use cache buffers
 			 */
-			DCHCacheEntry *ent = DCH_cache_fetch(fmt_str, std);
+			DCHCacheEntry *ent = DCH_cache_fetch(fmt_str,
+												 datetime_format_flags(false, std));
 
 			incache = true;
 			format = ent->format;
@@ -6996,14 +7117,15 @@ ora_do_to_timestamp(text *date_txt, text *fmt, Oid collid, bool std,
 			format = (FormatNode *) palloc((fmt_len + 1) * sizeof(FormatNode));
 
 			parse_format(format, fmt_str, DCH_keywords, DCH_suff, DCH_index,
-						 DCH_FLAG | (std ? STD_FLAG : 0), NULL);
+						 datetime_format_flags(true, std), NULL);
 		}
 		else
 		{
 			/*
 			 * Use cache buffers
 			 */
-			DCHCacheEntry *ent = DCH_cache_fetch(fmt_str, std);
+			DCHCacheEntry *ent = DCH_cache_fetch(fmt_str,
+												 datetime_format_flags(true, std));
 
 			incache = true;
 			format = ent->format;
@@ -7296,14 +7418,18 @@ ora_do_to_timestamp(text *date_txt, text *fmt, Oid collid, bool std,
 		tm->tm_zone = tz;
 	}
 	else if (tmfc.region)
+		tm->tm_zone = tmfc.region_abbrev == NULL ? tmfc.region :
+			psprintf("%s %s", tmfc.region, tmfc.region_abbrev);
+	else if (tmfc.region_abbrev)
 	{
-		/* positive is west of Greenwich */
-		int			offset = DetermineTimeZoneOffset(tm, tmfc.region);
+		/* an abbreviation alone is for the time zone of the session */
+		const char *zone = pg_get_timezone_name(session_timezone);
 
-		tm->tm_zone = psprintf("%c%02d:%02d:%02d", offset > 0 ? '-' : '+',
-							   abs(offset) / SECS_PER_HOUR,
-							   abs(offset) % SECS_PER_HOUR / SECS_PER_MINUTE,
-							   abs(offset) % SECS_PER_MINUTE);
+		if (ora_tz_find_region(zone) < 0)
+			ereport(ERROR,
+					(ora_errcode(1857),
+					 errmsg("ORA-01857: not a valid time zone")));
+		tm->tm_zone = psprintf("%s %s", zone, tmfc.region_abbrev);
 	}
 
 	DEBUG_TM(tm);

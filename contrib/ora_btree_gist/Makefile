@@ -17,7 +17,7 @@ OBJS =  \
 	btree_utils_var.o \
 
 EXTENSION = ora_btree_gist
-DATA = ora_btree_gist--1.0.sql
+DATA = ora_btree_gist--1.0.sql ora_btree_gist--1.0--1.1.sql
 PGFILEDESC = "ora_btree_gist - B-tree equivalent GiST operator classes"
 
 ORA_REGRESS = init number varchar2 binary_float binary_double date \

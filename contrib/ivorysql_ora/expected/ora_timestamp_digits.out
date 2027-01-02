@@ -22,13 +22,13 @@ SELECT a, b, c FROM regress_digits;
 SELECT z, t, l FROM regress_digits;
           z          |               t               |           l           
 ---------------------+-------------------------------+-----------------------
- 2026-03-05 16:07:08 | 2026-03-05 14:07:08.25 +00:00 | 2026-03-05 16:07:08.3
+ 2026-03-05 16:07:08 | 2026-03-05 16:07:08.25 +02:00 | 2026-03-05 16:07:08.3
 (1 row)
 
 SELECT TIMESTAMP '2026-03-05 16:07:08.25' AS literal, TIMESTAMP '2026-03-05 16:07:08.25 +02:00' AS with_zone FROM dual;
             literal            |              with_zone               
 -------------------------------+--------------------------------------
- 2026-03-05 16:07:08.250000000 | 2026-03-05 14:07:08.250000000 +00:00
+ 2026-03-05 16:07:08.250000000 | 2026-03-05 16:07:08.250000000 +02:00
 (1 row)
 
 -- as strings
@@ -41,13 +41,13 @@ SELECT TO_CHAR(a) AS a, TO_CHAR(b) AS b, TO_CHAR(c) AS c FROM regress_digits;
 SELECT TO_CHAR(z) AS z, TO_CHAR(t) AS t, TO_CHAR(l) AS l FROM regress_digits;
           z          |               t               |           l           
 ---------------------+-------------------------------+-----------------------
- 2026-03-05 16:07:08 | 2026-03-05 14:07:08.25 +00:00 | 2026-03-05 16:07:08.3
+ 2026-03-05 16:07:08 | 2026-03-05 16:07:08.25 +02:00 | 2026-03-05 16:07:08.3
 (1 row)
 
 SELECT '<' || b || '>' AS b, CAST(z AS varchar2(40)) AS z, CONCAT('x', t) AS t FROM regress_digits;
              b             |          z          |               t                
 ---------------------------+---------------------+--------------------------------
- <2026-03-05 16:07:08.250> | 2026-03-05 16:07:08 | x2026-03-05 14:07:08.25 +00:00
+ <2026-03-05 16:07:08.250> | 2026-03-05 16:07:08 | x2026-03-05 16:07:08.25 +02:00
 (1 row)
 
 SELECT TO_CHAR(b, 'SSXFF') AS b, TO_CHAR(z, 'SSXFF') AS z, TO_CHAR(z, 'SS.FF') AS z2, TO_CHAR(c, 'SSXFF') AS c,
@@ -98,7 +98,7 @@ SELECT CAST(d AS timestamp) AS six, CAST(b AS timestamp) AS six2, CAST(c AS time
 SELECT TO_CHAR(b AT TIME ZONE '+01:00') AS three, TO_CHAR(FROM_TZ(b, '+01:00')) AS nine, TO_CHAR(SYS_EXTRACT_UTC(t)) AS two FROM regress_digits;
              three              |                 nine                 |          two           
 --------------------------------+--------------------------------------+------------------------
- 2026-03-05 17:07:08.250 +00:00 | 2026-03-05 15:07:08.250000000 +00:00 | 2026-03-05 14:07:08.25
+ 2026-03-05 17:07:08.250 +01:00 | 2026-03-05 16:07:08.250000000 +01:00 | 2026-03-05 14:07:08.25
 (1 row)
 
 SELECT LENGTH(TO_CHAR(SYSTIMESTAMP, 'FF')) AS s, LENGTH(TO_CHAR(LOCALTIMESTAMP, 'FF')) AS l, LENGTH(TO_CHAR(LOCALTIMESTAMP(3), 'FF')) AS l3,

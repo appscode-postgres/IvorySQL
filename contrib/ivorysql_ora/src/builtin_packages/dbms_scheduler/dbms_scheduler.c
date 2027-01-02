@@ -222,6 +222,30 @@ sched_getdatum(int row, int col, bool *isnull)
 						 col, isnull);
 }
 
+/*
+ * The moment in a column of type TIMESTAMP WITH TIME ZONE, or 0 if it is null.
+ * With the settings of PostgreSQL mode the result of a function such as min()
+ * has PostgreSQL's type.
+ */
+TimestampTz
+sched_get_moment(HeapTuple tuple, TupleDesc desc, int col, bool *isnull)
+{
+	Datum		value = SPI_getbinval(tuple, desc, col, isnull);
+
+	if (*isnull)
+		return 0;
+	switch (SPI_gettypeid(desc, col))
+	{
+		case ORATIMESTAMPTZOID:
+			return OraTimestampTzMoment(value);
+		case TIMESTAMPTZOID:
+			return DatumGetTimestampTz(value);
+		default:
+			elog(ERROR, "unexpected type %u of column %d", SPI_gettypeid(desc, col), col);
+	}
+	return 0;					/* keep compiler quiet */
+}
+
 static char *
 text_arg_or_null(FunctionCallInfo fcinfo, int argno)
 {
@@ -795,13 +819,11 @@ sched_enable_job(const SchedName *job)
 	prog_owner = sched_getstring(0, 3);
 	prog_name = sched_getstring(0, 4);
 
-	d = sched_getdatum(0, 7, &start_isnull);
-	if (!start_isnull)
-		start_date = DatumGetTimestampTz(d);
+	start_date = sched_get_moment(SPI_tuptable->vals[0], SPI_tuptable->tupdesc,
+								  7, &start_isnull);
 	repeat_interval = sched_getstring(0, 8);
-	d = sched_getdatum(0, 9, &end_isnull);
-	if (!end_isnull)
-		end_date = DatumGetTimestampTz(d);
+	end_date = sched_get_moment(SPI_tuptable->vals[0], SPI_tuptable->tupdesc,
+								  9, &end_isnull);
 
 	if (job_type == NULL)
 	{
@@ -851,13 +873,11 @@ sched_enable_job(const SchedName *job)
 					(errcode(ERRCODE_UNDEFINED_OBJECT),
 					 errmsg("schedule \"%s\".\"%s\" referenced by job \"%s\".\"%s\" does not exist",
 							sched_owner, sched_name, job->owner, job->name)));
-		d = sched_getdatum(0, 1, &start_isnull);
-		if (!start_isnull)
-			start_date = DatumGetTimestampTz(d);
+		start_date = sched_get_moment(SPI_tuptable->vals[0], SPI_tuptable->tupdesc,
+									  1, &start_isnull);
 		repeat_interval = sched_getstring(0, 2);
-		d = sched_getdatum(0, 3, &end_isnull);
-		if (!end_isnull)
-			end_date = DatumGetTimestampTz(d);
+		end_date = sched_get_moment(SPI_tuptable->vals[0], SPI_tuptable->tupdesc,
+									  3, &end_isnull);
 	}
 
 	if (strcmp(job_type, "STORED_PROCEDURE") == 0)
@@ -966,17 +986,17 @@ ora_dbms_scheduler_create_job_inline(PG_FUNCTION_ARGS)
 	char	   *job_action = text_arg_or_null(fcinfo, 2);
 	int32		nargs = PG_ARGISNULL(3) ? 0 : PG_GETARG_INT32(3);
 	bool		start_isnull = PG_ARGISNULL(4);
-	TimestampTz start_date = start_isnull ? 0 : PG_GETARG_TIMESTAMPTZ(4);
+	TimestampTz start_date = start_isnull ? 0 : PG_GETARG_ORATZ_MOMENT(4);
 	char	   *repeat_interval = text_arg_or_null(fcinfo, 5);
 	bool		end_isnull = PG_ARGISNULL(6);
-	TimestampTz end_date = end_isnull ? 0 : PG_GETARG_TIMESTAMPTZ(6);
+	TimestampTz end_date = end_isnull ? 0 : PG_GETARG_ORATZ_MOMENT(6);
 	char	   *job_class = text_arg_or_null(fcinfo, 7);
 	bool		enabled = PG_ARGISNULL(8) ? false : PG_GETARG_BOOL(8);
 	bool		auto_drop = PG_ARGISNULL(9) ? true : PG_GETARG_BOOL(9);
 	char	   *comments = text_arg_or_null(fcinfo, 10);
 	SchedName	job;
 	Oid			argtypes[11] = {TEXTOID, TEXTOID, TEXTOID, TEXTOID, INT4OID,
-	TIMESTAMPTZOID, TEXTOID, TIMESTAMPTZOID, TEXTOID, BOOLOID, TEXTOID};
+	ORATIMESTAMPTZOID, TEXTOID, ORATIMESTAMPTZOID, TEXTOID, BOOLOID, TEXTOID};
 	Datum		values[11];
 	char		nulls[11];
 
@@ -1024,9 +1044,9 @@ ora_dbms_scheduler_create_job_inline(PG_FUNCTION_ARGS)
 	values[2] = CStringGetTextDatum(job_type);
 	values[3] = CStringGetTextDatum(job_action);
 	values[4] = Int32GetDatum(nargs);
-	values[5] = TimestampTzGetDatum(start_date);
+	values[5] = PG_GETARG_DATUM(4);
 	values[6] = repeat_interval ? CStringGetTextDatum(repeat_interval) : (Datum) 0;
-	values[7] = TimestampTzGetDatum(end_date);
+	values[7] = PG_GETARG_DATUM(6);
 	values[8] = job_class ? CStringGetTextDatum(job_class) : (Datum) 0;
 	values[9] = BoolGetDatum(auto_drop);
 	values[10] = comments ? CStringGetTextDatum(comments) : (Datum) 0;
@@ -1192,14 +1212,14 @@ ora_dbms_scheduler_create_schedule(PG_FUNCTION_ARGS)
 {
 	char	   *raw_name = text_arg_or_null(fcinfo, 0);
 	bool		start_isnull = PG_ARGISNULL(1);
-	TimestampTz start_date = start_isnull ? 0 : PG_GETARG_TIMESTAMPTZ(1);
+	TimestampTz start_date = start_isnull ? 0 : PG_GETARG_ORATZ_MOMENT(1);
 	char	   *repeat_interval = text_arg_or_null(fcinfo, 2);
 	bool		end_isnull = PG_ARGISNULL(3);
-	TimestampTz end_date = end_isnull ? 0 : PG_GETARG_TIMESTAMPTZ(3);
+	TimestampTz end_date = end_isnull ? 0 : PG_GETARG_ORATZ_MOMENT(3);
 	char	   *comments = text_arg_or_null(fcinfo, 4);
 	SchedName	sched;
-	Oid			argtypes[6] = {TEXTOID, TEXTOID, TIMESTAMPTZOID, TEXTOID,
-	TIMESTAMPTZOID, TEXTOID};
+	Oid			argtypes[6] = {TEXTOID, TEXTOID, ORATIMESTAMPTZOID, TEXTOID,
+	ORATIMESTAMPTZOID, TEXTOID};
 	Datum		values[6];
 	char		nulls[6];
 
@@ -1221,9 +1241,9 @@ ora_dbms_scheduler_create_schedule(PG_FUNCTION_ARGS)
 
 	values[0] = CStringGetTextDatum(sched.owner);
 	values[1] = CStringGetTextDatum(sched.name);
-	values[2] = TimestampTzGetDatum(start_date);
+	values[2] = PG_GETARG_DATUM(1);
 	values[3] = repeat_interval ? CStringGetTextDatum(repeat_interval) : (Datum) 0;
-	values[4] = TimestampTzGetDatum(end_date);
+	values[4] = PG_GETARG_DATUM(3);
 	values[5] = comments ? CStringGetTextDatum(comments) : (Datum) 0;
 	memset(nulls, ' ', sizeof(nulls));
 	if (start_isnull)
@@ -1840,8 +1860,8 @@ ora_dbms_scheduler_evaluate_calendar_string(PG_FUNCTION_ARGS)
 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 				 errmsg("calendar_string must not be null")));
 
-	start_date = PG_ARGISNULL(1) ? GetCurrentTimestamp() : PG_GETARG_TIMESTAMPTZ(1);
-	after = PG_ARGISNULL(2) ? GetCurrentTimestamp() : PG_GETARG_TIMESTAMPTZ(2);
+	start_date = PG_ARGISNULL(1) ? GetCurrentTimestamp() : PG_GETARG_ORATZ_MOMENT(1);
+	after = PG_ARGISNULL(2) ? GetCurrentTimestamp() : PG_GETARG_ORATZ_MOMENT(2);
 
 	if (!sched_calendar_next(calendar, start_date, after, &next))
 		ereport(ERROR,
@@ -1849,7 +1869,7 @@ ora_dbms_scheduler_evaluate_calendar_string(PG_FUNCTION_ARGS)
 				 errmsg("calendar string \"%s\" does not yield a date after the given time",
 						calendar)));
 
-	PG_RETURN_TIMESTAMPTZ(next);
+	PG_RETURN_ORATIMESTAMPTZ(ora_timestamptz_at_session(next));
 }
 
 /* ------------------------------------------------------------------
@@ -2353,7 +2373,8 @@ ora_dbms_scheduler_stop_job(PG_FUNCTION_ARGS)
 						job.owner, job.name)));
 
 	worker_pid = DatumGetInt32(sched_getdatum(0, 1, &isnull));
-	backend_start = DatumGetTimestampTz(sched_getdatum(0, 2, &startnull));
+	backend_start = sched_get_moment(SPI_tuptable->vals[0], SPI_tuptable->tupdesc,
+									 2, &startnull);
 	if (isnull || startnull)
 		ereport(ERROR,
 				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
