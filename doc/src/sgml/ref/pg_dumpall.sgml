@@ -920,6 +920,14 @@ exclude database <replaceable class="parameter">PATTERN</replaceable>
   </para>
 
   <para>
+   The dump doesn't contain configuration files.  In Oracle mode,
+   <application>pg_dumpall</application> warns if the server has languages or
+   territories from the file <filename>ora_nls.conf</filename>.  Copy this file to
+   the data directory of the new server, and restart or reload it, before you
+   restore the dump.
+  </para>
+
+  <para>
    It is generally recommended to use the <option>-X</option>
    (<option>--no-psqlrc</option>) option when restoring a database from a
    <application>pg_dumpall</application> script to ensure a clean restore
