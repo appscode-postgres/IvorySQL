@@ -2298,8 +2298,8 @@ transformRowExpression(ParseState *pstate, List *exprlist,
 				func = (Node *) ((RelabelType *) func)->arg;
 
 			if (!IsA(func, FuncExpr) ||
-				(((FuncExpr *) func)->funcid != F_PLISQL_COLL_GET_INTERNAL &&
-				 ((FuncExpr *) func)->funcid != F_PLISQL_COLL_GET_STRING_INTERNAL))
+				(func_expr_proc_oid((FuncExpr *) func) != F_PLISQL_COLL_GET_INTERNAL &&
+				 func_expr_proc_oid((FuncExpr *) func) != F_PLISQL_COLL_GET_STRING_INTERNAL))
 				ereport(ERROR,
 						(errcode(ERRCODE_SYNTAX_ERROR),
 						 errmsg("VALUES without parentheses requires a record variable or an element of a collection"),
