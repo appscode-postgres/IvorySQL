@@ -369,6 +369,9 @@ MAKE_SYSCACHE(TYPENAMENSP, pg_type_typname_nsp_index, 64);
 #endif							/* EXPOSE_TO_CLIENT_CODE */
 
 
+extern Oid	GetInitdbTypeOid(const char *typeName, Oid typeNamespace,
+							 bool array);
+
 extern ObjectAddress TypeShellMake(const char *typeName,
 								   Oid typeNamespace,
 								   Oid ownerId);

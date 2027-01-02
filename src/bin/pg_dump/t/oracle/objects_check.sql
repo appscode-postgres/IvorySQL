@@ -296,3 +296,20 @@ SET enable_seqscan = off;
 SELECT id FROM app.ia WHERE id + 1 = 2147483648;
 SELECT id FROM app.ia WHERE v * 2 = 10;
 RESET enable_seqscan;
+
+-- References, and arrays of types of the schema sys
+SELECT id, name, parent, s FROM rf_view ORDER BY id;
+SELECT id, CASE WHEN r IS DANGLING THEN 'dangling' WHEN r IS NULL THEN 'null' ELSE 'there' END AS r, CASE WHEN s IS DANGLING THEN 'dangling' END AS s FROM rf_links ORDER BY id;
+SELECT l.id, l.h.n, l.h.r.name AS h, l.r = l.h.r AS same, CARDINALITY(l.l) AS refs, CARDINALITY(l.xs) AS xmls FROM rf_links l WHERE l.h IS NOT NULL ORDER BY l.id;
+SELECT l.id, DEREF(e.COLUMN_VALUE).name AS name FROM rf_links l, TABLE(l.l) e ORDER BY l.id, name;
+SELECT l.id, DEREF(e.COLUMN_VALUE).name AS name FROM rf_links l, TABLE(l.v) e ORDER BY l.id, name;
+SELECT l.id, l.x.getStringVal() AS x, e.COLUMN_VALUE.getStringVal() AS e FROM rf_links l, TABLE(l.xs) e ORDER BY l.id, e;
+SELECT l.id, n.name FROM rf_links l JOIN rf_nodes n ON REF(n) = l.r ORDER BY l.id;
+SELECT id, name, r IS NULL AS n FROM rf_elements ORDER BY id, n;
+CALL rf_pkg.keep(2);
+SELECT rf_pkg.name_of() FROM dual;
+CALL rf_pkg.keep(3);
+SELECT rf_pkg.name_of() FROM dual;
+INSERT INTO rf_nodes SELECT 6, 'new', REF(n) FROM rf_nodes n WHERE n.id = 2;
+INSERT INTO rf_links (id, r, s) SELECT 6, REF(n), REF(n) FROM rf_nodes n WHERE n.id = 6;
+SELECT id, name, parent, s FROM rf_view WHERE id IN (3, 6) ORDER BY id;

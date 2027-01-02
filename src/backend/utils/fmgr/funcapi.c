@@ -24,6 +24,7 @@
 #include "nodes/nodeFuncs.h"
 #include "utils/array.h"
 #include "utils/builtins.h"
+#include "utils/fmgroids.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/regproc.h"
@@ -293,6 +294,22 @@ get_call_result_type(FunctionCallInfo fcinfo,
 }
 
 /*
+ * expr_returns_unnested_refs
+ *		Is this unnest() of a collection of references, in TABLE(collection)?
+ *
+ * In Oracle a reference is a single value.  Its type is a domain over a composite
+ * type here, but the rows have one column with the reference, not its fields.
+ */
+bool
+expr_returns_unnested_refs(Node *expr)
+{
+	return expr != NULL && IsA(expr, FuncExpr) &&
+		((FuncExpr *) expr)->funcid == F_UNNEST_ANYARRAY &&
+		FUNC_EXPR_FROM_PG_PROC(((FuncExpr *) expr)->function_from) &&
+		OidIsValid(get_typrefbase(((FuncExpr *) expr)->funcresulttype));
+}
+
+/*
  * get_expr_result_type
  *		As above, but work from a calling expression node tree
  *
@@ -310,7 +327,15 @@ get_expr_result_type(Node *expr,
 {
 	TypeFuncClass result;
 
-	if (expr && IsA(expr, FuncExpr))
+	if (expr_returns_unnested_refs(expr))
+	{
+		if (resultTypeId)
+			*resultTypeId = exprType(expr);
+		if (resultTupleDesc)
+			*resultTupleDesc = NULL;
+		result = TYPEFUNC_SCALAR;
+	}
+	else if (expr && IsA(expr, FuncExpr))
 		result = internal_get_result_type(((FuncExpr *) expr)->funcid,
 										  expr,
 										  NULL,

@@ -757,3 +757,41 @@ INSERT INTO app.ia VALUES (3, 5);
 CREATE MATERIALIZED VIEW app.ia_integer_mv AS SELECT id - v AS a FROM app.ia;
 RESET ivorysql.integer_types;
 CREATE MATERIALIZED VIEW app.ia_number_mv AS SELECT id + v AS a FROM app.ia;
+
+-- References, also to rows and tables that are gone, and values that contain
+-- the OID of a type of the schema sys
+CREATE TYPE rf_node AS OBJECT (id NUMBER, name VARCHAR2(10), parent REF rf_node);
+/
+CREATE TABLE rf_nodes OF rf_node;
+CREATE TABLE rf_gone OF rf_node;
+INSERT INTO rf_nodes VALUES (1, 'root', NULL);
+INSERT INTO rf_nodes SELECT 2, 'leaf', REF(n) FROM rf_nodes n WHERE n.id = 1;
+INSERT INTO rf_nodes VALUES (3, 'deleted', NULL);
+INSERT INTO rf_gone VALUES (4, 'dropped', NULL);
+CREATE TYPE rf_list AS TABLE OF REF rf_node;
+CREATE TYPE rf_two AS VARRAY(2) OF REF rf_node;
+CREATE TYPE rf_holder AS OBJECT (n NUMBER, r REF rf_node);
+/
+CREATE TYPE rf_xmls AS TABLE OF XMLTYPE;
+CREATE TABLE rf_links (id NUMBER, r REF rf_node, s REF rf_node SCOPE IS rf_nodes, l rf_list, v rf_two, h rf_holder, x XMLTYPE, xs rf_xmls)
+  NESTED TABLE l STORE AS rf_l NESTED TABLE xs STORE AS rf_xs;
+INSERT INTO rf_links SELECT n.id, REF(n), REF(n), rf_list(REF(n), NULL), rf_two(REF(n)), rf_holder(n.id, REF(n)),
+  XMLTYPE('<n>' || n.id || '</n>'), rf_xmls(XMLTYPE('<a>1</a>'), XMLTYPE('<b>' || n.name || '</b>')) FROM rf_nodes n;
+INSERT INTO rf_links (id, r) SELECT n.id, REF(n) FROM rf_gone n;
+INSERT INTO rf_links (id) VALUES (5);
+DELETE FROM rf_nodes WHERE id = 3;
+DROP TABLE rf_gone;
+CREATE VIEW rf_view AS SELECT l.id, l.r.name AS name, l.r.parent.name AS parent, DEREF(l.s).id AS s FROM rf_links l;
+CREATE VIEW rf_elements AS SELECT l.id, e.COLUMN_VALUE AS r, e.COLUMN_VALUE.name AS name FROM rf_links l, TABLE(l.l) e;
+CREATE PACKAGE rf_pkg IS
+  kept REF rf_node;
+  PROCEDURE keep(p NUMBER);
+  FUNCTION name_of(p REF rf_node DEFAULT kept) RETURN VARCHAR2;
+END;
+/
+CREATE PACKAGE BODY rf_pkg IS
+  PROCEDURE keep(p NUMBER) IS BEGIN SELECT l.r INTO kept FROM rf_links l WHERE l.id = p; END;
+  FUNCTION name_of(p REF rf_node DEFAULT kept) RETURN VARCHAR2 IS o rf_node;
+  BEGIN UTL_REF.SELECT_OBJECT(p, o); RETURN o.name; END;
+END;
+/

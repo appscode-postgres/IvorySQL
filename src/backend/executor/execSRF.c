@@ -173,7 +173,8 @@ ExecMakeTableFunctionResult(SetExprState *setexpr,
 		funcrettype = exprType((Node *) setexpr->expr);
 	}
 
-	returnsTuple = type_is_rowtype(funcrettype);
+	returnsTuple = type_is_rowtype(funcrettype) &&
+		!expr_returns_unnested_refs((Node *) setexpr->expr);
 
 	/*
 	 * Prepare a resultinfo node for communication.  We always do this even if

@@ -63,10 +63,26 @@ sub create_objects
 # These are the first objects after initdb, so their OIDs are the lowest ones
 # that a user's object can have.
 create_objects($old);
+my $has_integer_types = $old->safe_psql('postgres',
+	q{SELECT current_setting('ivorysql.integer_types', true) IS NOT NULL}) eq 't';
 my $relations_query = q{
 SELECT c.oid, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'sys', 'pg_toast') ORDER BY c.oid};
 my $old_relations = $old->safe_psql('src', $relations_query);
+
+# Values that contain the OID of a type of the schema sys.  Older versions took
+# these OIDs from the counter, and then pg_upgrade must find the tables.
+my $type_oids = q{SELECT string_agg(oid::text, ' ' ORDER BY typname) FROM pg_type
+  WHERE typnamespace = 'sys'::regnamespace AND typname IN ('object_ref', 'xmltype')};
+my $fixed_oids = $old->safe_psql('template1', $type_oids) eq '2100999900 2100999902';
+my $has_refs = $old->safe_psql('template1', q{SELECT to_regtype('sys.object_ref') IS NOT NULL}) eq 't';
+$old->safe_psql('postgres', 'CREATE DATABASE type_oids');
+$old->safe_psql('type_oids', 'CREATE TABLE has_array (x sys.xmltype[])');
+$old->safe_psql(
+	'type_oids', q{
+CREATE TYPE ref_person AS OBJECT (id int);
+CREATE TABLE has_ref (r REF ref_person);
+}, connect_to_oraport => 1) if $has_refs;
 $old->stop;
 
 my @pg_upgrade = (
@@ -83,6 +99,24 @@ my @pg_upgrade = (
 # pg_upgrade writes its scripts to the current directory.
 chdir $PostgreSQL::Test::Utils::tmp_check;
 
+if (!$fixed_oids)
+{
+	command_checks_all(
+		[ @pg_upgrade, '--check' ],
+		1,
+		[qr/Your installation contains references \(REF\), or arrays/],
+		[qr/^$/],
+		'--check reports types whose OIDs have changed');
+	my ($list) = glob($new->data_dir
+		  . '/pg_upgrade_output.d/*/tables_using_old_type_oids.txt');
+	my $tables = defined $list ? slurp_file($list) : '';
+	like($tables, qr/^  public\.has_array\.x$/m, 'table with an array');
+	like($tables, qr/^  public\.has_ref\.r$/m, 'table with references') if $has_refs;
+
+	$old->start;
+	$old->safe_psql('postgres', 'DROP DATABASE type_oids');
+	$old->stop;
+}
 command_ok([ @pg_upgrade, '--check' ], '--check');
 command_ok([@pg_upgrade], 'pg_upgrade');
 
@@ -103,7 +137,13 @@ $new->stop;
 my $fresh = PostgreSQL::Test::Cluster->new('fresh');
 $fresh->init;
 $fresh->start;
-create_objects($fresh);
+{
+	# Stored expressions keep the arithmetic that they were made with.  If the old
+	# version only had that of PostgreSQL for integers, make these in the same way.
+	local $ENV{PGOPTIONS} = ($ENV{PGOPTIONS} // '')
+	  . ($has_integer_types ? '' : ' -c ivorysql.integer_types=postgres');
+	create_objects($fresh);
+}
 is($contents, check_database($fresh),
 	'the objects are as if the new version had made them');
 $fresh->stop;
