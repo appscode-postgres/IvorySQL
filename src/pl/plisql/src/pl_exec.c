@@ -2911,6 +2911,22 @@ exec_exception_handler(PLiSQL_execstate * estate, PLiSQL_stmt_block * block,
 	MemoryContext oldcontext = CurrentMemoryContext;
 	ListCell   *e;
 
+	/* See add_dummy_return().  This can hide a mistake, so help to find it. */
+	if (block->exceptions->ends_rows)
+	{
+		if (edata->sqlerrcode != ERRCODE_NO_DATA_FOUND)
+			return false;
+		forget_escaping_error();
+		estate->err_text = NULL;
+		ereport(DEBUG1,
+				(errmsg_internal("unhandled NO_DATA_FOUND ends pipelined function \"%s\"",
+								 estate->func->fn_signature),
+				 errdetail_internal("%s\n%s", edata->message,
+									edata->context ? edata->context : "")));
+		*rc = PLISQL_RC_OK;
+		return true;
+	}
+
 	foreach(e, block->exceptions->exc_list)
 	{
 		PLiSQL_exception *exception = (PLiSQL_exception *) lfirst(e);
@@ -3159,7 +3175,8 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 	check_oracle_mode(estate);
 	forget_escaping_error();
 
-	if (block->exceptions)
+	if (block->exceptions &&
+		(!block->exceptions->ends_rows || estate->called_by_query))
 	{
 		/*
 		 * Execute the statements in the block's body inside a sub-transaction
@@ -6718,6 +6735,7 @@ enter_routine(PLiSQL_execstate * estate, FunctionCallInfo fcinfo)
 	plisql_routine_state.sql_running = false;
 	plisql_routine_state.forall_rows = 0;
 	plisql_routine_state.in_query = false;
+	plisql_routine_state.autonomous_call = false;
 }
 
 /*
@@ -9684,6 +9702,8 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 	estate->table_lobs_returned = 0;
 	estate->lob_in_place = false;
 	estate->called_by_sql = false;
+	estate->called_by_query = plisql_called_by_sql() &&
+		!plisql_routine_state.autonomous_call;
 
 	estate->func = func;
 	estate->compile_only = false;
@@ -9710,7 +9730,7 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 	 */
 	estate->readonly_func = func->fn_readonly &&
 		!(func->fn_deterministic &&
-		  (func->fn_is_autonomous || !plisql_called_by_sql()));
+		  (func->fn_is_autonomous || !estate->called_by_query));
 	estate->atomic = true;
 
 	estate->goto_target = NULL;

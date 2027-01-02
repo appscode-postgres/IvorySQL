@@ -172,6 +172,7 @@ plisql_exec_autonomous(PLiSQL_function *func, FunctionCallInfo fcinfo,
 		SPI_remember_func(func);
 
 		/* Keep the description of the call: the arguments can be LOBs. */
+		plisql_routine_state.autonomous_call = !plisql_called_by_sql();
 		plisql_routine_state.estate = NULL;
 
 		/* The one of the caller belongs to the other transaction. */

@@ -3884,7 +3884,7 @@ exception_sect	:
 						 * current block.
 						 */
 						int			lineno = plisql_location_to_lineno(@1, yyscanner);
-						PLiSQL_exception_block *new = palloc_object(PLiSQL_exception_block);
+						PLiSQL_exception_block *new = palloc0_object(PLiSQL_exception_block);
 						PLiSQL_variable *var;
 
 						var = plisql_build_variable("sqlstate", lineno,
