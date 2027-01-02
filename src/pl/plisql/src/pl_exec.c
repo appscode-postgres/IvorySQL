@@ -24,6 +24,7 @@
 #include "access/detoast.h"
 #include "access/heaptoast.h"
 #include "access/htup_details.h"
+#include "access/ora_commit_wait.h"
 #include "access/transam.h"
 #include "access/tupconvert.h"
 #include "catalog/pg_package.h"
@@ -433,7 +434,7 @@ static int	exec_stmt_commit(PLiSQL_execstate * estate,
 							 PLiSQL_stmt_commit * stmt);
 static int	exec_stmt_rollback(PLiSQL_execstate * estate,
 							   PLiSQL_stmt_rollback * stmt);
-static void exec_transaction(bool is_commit, bool chain);
+static void exec_transaction(bool is_commit, bool chain, List *write_options);
 static void free_kept_evaluations(PLiSQL_execstate * estate);
 static void keep_returned_cursors(PLiSQL_execstate * estate,
 								  PLiSQL_function * func);
@@ -2948,7 +2949,7 @@ exec_exception_handler(PLiSQL_execstate * estate, PLiSQL_stmt_block * block,
 		if (estate->func->fn_is_autonomous && AutonomousTransactionHasChanges())
 		{
 			plisql_release_savepoints(estate);
-			exec_transaction(false, false);
+			exec_transaction(false, false, NIL);
 			renew_econtext(estate);
 		}
 		*rc = PLISQL_RC_OK;
@@ -11075,6 +11076,7 @@ exec_dynamic_transaction(PLiSQL_execstate * estate, const char *querystr)
 			return true;
 		case TRANS_STMT_COMMIT:
 			commit.chain = command->chain;
+			commit.write_options = command->options;
 			(void) exec_stmt_commit(estate, &commit);
 			return true;
 		case TRANS_STMT_ROLLBACK:
@@ -12379,7 +12381,7 @@ exec_stmt_commit(PLiSQL_execstate * estate, PLiSQL_stmt_commit * stmt)
 {
 	plisql_release_savepoints(estate);
 	plisql_sql_rowcount = 0;
-	exec_transaction(true, stmt->chain);
+	exec_transaction(true, stmt->chain, stmt->write_options);
 
 	renew_econtext(estate);
 
@@ -12396,7 +12398,7 @@ exec_stmt_rollback(PLiSQL_execstate * estate, PLiSQL_stmt_rollback * stmt)
 {
 	plisql_release_savepoints(estate);
 	plisql_sql_rowcount = 0;
-	exec_transaction(false, stmt->chain);
+	exec_transaction(false, stmt->chain, NIL);
 
 	renew_econtext(estate);
 
@@ -12708,8 +12710,9 @@ check_transaction_end(const char *command)
  * entered (see SetUserIdAndSecContext in pl_package.c and friends).
  */
 static void
-exec_transaction(bool is_commit, bool chain)
+exec_transaction(bool is_commit, bool chain, List *write_options)
 {
+	CommitWaitMode outer_commit_wait = NextCommitWait;
 	Oid			save_userid;
 	int			save_sec_context;
 	bool		restore_user;
@@ -12734,6 +12737,7 @@ exec_transaction(bool is_commit, bool chain)
 	{
 		if (is_commit)
 		{
+			NextCommitWait = CommitWaitOfRoutine(write_options);
 			if (chain)
 				SPI_commit_and_chain();
 			else
@@ -12749,12 +12753,16 @@ exec_transaction(bool is_commit, bool chain)
 	}
 	PG_CATCH();
 	{
+		NextCommitWait = outer_commit_wait;
 		if (restore_user)
 			SetUserIdAndSecContext(save_userid, save_sec_context);
 		AdoptKeptPortals();
 		PG_RE_THROW();
 	}
 	PG_END_TRY();
+
+	/* This can be a trigger of a transaction that is being committed itself */
+	NextCommitWait = outer_commit_wait;
 	AdoptKeptPortals();
 	plisql_routine_state.in_query = false;
 
