@@ -281,8 +281,9 @@ plisql_keep_statement(PLiSQL_execstate *estate)
  * it when there is an error later.
  */
 void
-plisql_remember_cursor(void)
+plisql_remember_cursor(Portal portal)
 {
+	portal->plCursor = true;
 	opened_cursor_level = GetCurrentTransactionNestLevel();
 }
 

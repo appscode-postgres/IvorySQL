@@ -159,6 +159,17 @@ typedef struct PortalData
 	bool		autoHeld;		/* was automatically converted from pinned to
 								 * held (see HoldPinnedPortals()) */
 
+	/* For a PL whose cursors stay open after COMMIT and ROLLBACK */
+	bool		plCursor;		/* was it opened by such a PL? */
+	bool		sessionCursor;	/* it stays open until somebody closes it */
+	bool		keepAtXactEnd;	/* it's still in use when the PL ends the
+								 * transaction now */
+	bool		outOfSequence;	/* it can only be closed */
+	int			loopLevel;		/* how many loops of the PL are running, if it
+								 * drives the innermost one */
+	int			borrowed;		/* number of suspended transactions that have
+								 * lent it to an autonomous one */
+
 	/* If not NULL, Executor is active; call ExecutorEnd eventually: */
 	QueryDesc  *queryDesc;		/* info needed for executor invocation */
 
@@ -270,10 +281,13 @@ extern void DropQueryEnvPortals(QueryEnvironment *queryEnv);
 extern void PortalHashTableDeleteAll(void);
 extern bool ThereAreNoReadyPortals(void);
 extern void HoldPinnedPortals(void);
+extern void HoldMarkedPortals(void);
+extern void AdoptKeptPortals(void);
 extern void HoldSubXactPortals(SubTransactionId subid,
 							   SubTransactionId parentSubid, int parentLevel);
 extern void DropSubXactPortals(SubTransactionId subid);
 extern void DropAbandonedPortals(SubTransactionId subid);
+extern void DropAbandonedLoops(int loopLevel);
 extern void ForgetPortalSnapshots(void);
 
 #endif							/* PORTAL_H */

@@ -28,6 +28,7 @@
 #include "tcop/pquery.h"
 #include "tcop/utility.h"
 #include "utils/memutils.h"
+#include "utils/ora_errnum.h"
 #include "utils/ora_lob.h"
 #include "utils/snapmgr.h"
 
@@ -756,6 +757,23 @@ PortalSetResultFormat(Portal portal, int nFormats, int16 *formats)
 }
 
 /*
+ * Is the cursor still open, but its transaction is over?  See stop_portal().
+ */
+static void
+check_fetch_sequence(Portal portal)
+{
+	if (portal->outOfSequence)
+	{
+		portal->fetchAttempted = true;
+		portal->lastFetchFound = false;
+		ereport(ERROR,
+				(ora_errcode(1002),
+				 errmsg("fetch out of sequence"),
+				 errdetail("The cursor was opened FOR UPDATE, and after that its transaction has ended or was rolled back.")));
+	}
+}
+
+/*
  * PortalRun
  *		Run a portal's query or queries.
  *
@@ -793,6 +811,7 @@ PortalRun(Portal portal, long count, bool isTopLevel,
 	MemoryContext saveMemoryContext;
 
 	Assert(PortalIsValid(portal));
+	check_fetch_sequence(portal);
 
 	TRACE_POSTGRESQL_QUERY_EXECUTE_START();
 
@@ -1526,6 +1545,7 @@ PortalRunFetch(Portal portal,
 	bool		user_changed;
 
 	Assert(PortalIsValid(portal));
+	check_fetch_sequence(portal);
 
 	/*
 	 * Check for improper portal use, and mark portal active.

@@ -2303,7 +2303,8 @@ extern PLiSQL_statement_rollback plisql_statement_rollback_of_config(HeapTuple p
 extern bool plisql_rolls_back_statements(PLiSQL_function * func);
 extern void plisql_suspend_subxacts(void);
 extern void plisql_keep_statement(PLiSQL_execstate * estate);
-extern void plisql_remember_cursor(void);
+extern void plisql_remember_cursor(Portal portal);
+extern void plisql_keep_cursor(Datum value);
 extern PLiSQL_subxact *plisql_begin_block(PLiSQL_execstate * estate);
 extern void plisql_abort_block(PLiSQL_execstate * estate,
 							   PLiSQL_subxact * block);
@@ -2344,6 +2345,7 @@ typedef struct PLiSQL_routine_state
 	bool		sql_running;	/* is an error now the one of a statement? */
 	int64		forall_rows;	/* rows of the iterations before that */
 	bool		in_query;		/* does another kind of SQL run, like FETCH? */
+	int			loop_level;		/* number of cursor loops, here and in callers */
 	ErrorData  *error;			/* for SQLCODE: the error being handled, here or
 								 * in a caller */
 } PLiSQL_routine_state;

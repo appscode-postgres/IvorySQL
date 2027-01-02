@@ -1814,6 +1814,100 @@ SELECT sal FROM emp WHERE empno = 7839 FOR UPDATE OF sal WAIT 5;
   </para>
  </sect2>
 
+ <sect2 id="ivorysql-ora-open-cursors">
+  <title>Cursors After <command>COMMIT</command> and <command>ROLLBACK</command></title>
+
+  <para>
+   In <productname>PL/iSQL</productname>, cursors stay open when a routine ends
+   the transaction with <command>COMMIT</command> or <command>ROLLBACK</command>,
+   and keep their position.  So a program can read the rows of a large table, and
+   commit after every 1000 of them:
+<programlisting>
+DECLARE
+  CURSOR c IS SELECT id FROM orders ORDER BY id;
+  v orders.id%TYPE;
+BEGIN
+  OPEN c;
+  LOOP
+    FETCH c INTO v;
+    EXIT WHEN c%NOTFOUND;
+    archive_order(v);
+    IF MOD(c%ROWCOUNT, 1000) = 0 THEN
+      COMMIT;
+    END IF;
+  END LOOP;
+  CLOSE c;
+  COMMIT;
+END;
+/
+</programlisting>
+  </para>
+
+  <itemizedlist>
+   <listitem>
+    <para>
+     The cursor returns the rows as they were when it was opened.  For that, the
+     server reads the rest of them at the first <command>COMMIT</command> or
+     <command>ROLLBACK</command> after <command>OPEN</command>, and keeps them in
+     memory, or in a temporary file if there are more than
+     <xref linkend="guc-work-mem"/> allows.  That is done only once for a cursor,
+     and it is what happens in a cursor <literal>FOR</literal> loop, too.  If the
+     query fails for one of these rows, <command>COMMIT</command> raises the error
+     and undoes the transaction, while in Oracle only the <command>FETCH</command>
+     of that row fails.
+    </para>
+   </listitem>
+
+   <listitem>
+    <para>
+     A cursor with <literal>FOR UPDATE</literal> or <literal>FOR SHARE</literal>
+     has lost its locks.  It can only be closed, and the next
+     <command>FETCH</command> raises <literal>ORA-01002</literal>, also in a
+     cursor <literal>FOR</literal> loop.  The same happens after
+     <command>ROLLBACK TO SAVEPOINT</command>, if the savepoint is older than the
+     cursor.
+    </para>
+   </listitem>
+
+   <listitem>
+    <para>
+     Explicit cursors and cursor variables stay open as long as a variable or a
+     parameter of a running routine refers to them.  The other ones are closed.
+     When the statement of the client has ended, they are cursors like those of
+     <acronym>SQL</acronym>, and stay open until the transaction ends.  A cursor
+     that was declared in a package stays open until it is closed, or the session
+     ends.  Only a <command>ROLLBACK</command> of the client closes it, if it was
+     opened in that transaction.
+    </para>
+   </listitem>
+
+   <listitem>
+    <para>
+     A routine with <literal>PRAGMA AUTONOMOUS_TRANSACTION</literal> can return a
+     cursor to its caller, and can use those that it gets as arguments, except if
+     they are <literal>FOR UPDATE</literal>.  It doesn't see the other cursors of
+     its caller, including those of packages.
+    </para>
+   </listitem>
+
+   <listitem>
+    <para>
+     In Oracle, a cursor can't be used after <command>ROLLBACK</command> if the
+     transaction had changed something before the cursor was opened.  Here it goes
+     on, and returns the rows that it saw when it was opened, including those that
+     the transaction had changed.
+    </para>
+   </listitem>
+
+   <listitem>
+    <para>
+     <literal>WHERE CURRENT OF</literal> can't be used any more with a cursor
+     that was opened before the transaction.
+    </para>
+   </listitem>
+  </itemizedlist>
+ </sect2>
+
  <sect2 id="ivorysql-ora-cursor-expression">
   <title><literal>CURSOR(SELECT ...)</literal></title>
 

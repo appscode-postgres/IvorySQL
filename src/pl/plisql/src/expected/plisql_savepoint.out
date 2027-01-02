@@ -105,7 +105,7 @@ NOTICE:  3
 NOTICE:  4
 NOTICE:  645
 NOTICE:  101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130
-NOTICE:  ORA-N: cursor "<unnamed portal N>" does not exist
+NOTICE:  ORA-N: fetch out of sequence
 ERROR:  cannot roll back to a savepoint inside a cursor loop that is not read-only and was started after the savepoint
 CONTEXT:  PL/iSQL function inline_code_block line 18 at ROLLBACK TO SAVEPOINT
 -- The same cursor is still open after a second ROLLBACK TO
