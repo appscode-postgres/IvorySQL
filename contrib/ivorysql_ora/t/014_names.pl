@@ -96,6 +96,57 @@ foreach my $names ([ 'übung', 'jürgen' ], [ 'ÜBUNG', 'JÜRGEN' ])
 		"login as $user");
 }
 
+# The name of a role is stored in the encoding of the database where it was made,
+# and the one of the login is in UTF-8.  It either finds the role or none, and never
+# another one.
+my $roles = q{SELECT oid::bigint FROM pg_roles WHERE rolname = };
+my %role = (jurgen => $node->safe_psql('übung', "$roles 'jürgen'"));
+$node->safe_psql('postgres',
+	"CREATE DATABASE login_$_ ENCODING '$_' LOCALE 'C' TEMPLATE template0")
+  foreach ('LATIN1', 'SQL_ASCII');
+ora_sql('CREATE ROLE BJÖRN LOGIN', 'login_latin1');
+$role{bjorn} = $node->safe_psql('login_latin1', "$roles 'björn'");
+ora_sql('CREATE ROLE GÜNTER LOGIN', 'login_sql_ascii');
+$role{old_gunter} = $node->safe_psql('login_sql_ascii', "$roles 'gÜnter'");
+
+sub check_login
+{
+	my ($db, $user, $expected, $name) = @_;
+	my ($rc, $out, $err) = $node->psql(
+		$db, "$roles session_user",
+		connect_to_oraport => 1,
+		extra_params => [ '--username' => $user ]);
+	$out = 'none' if $rc == 2 && $err =~ /role "[^"]*" does not exist/;
+	is($out, $expected, "$db: login as $name");
+}
+
+# A name in upper and lower case is taken as it is, whatever its letters are.
+ora_sql('CREATE ROLE ascii LOGIN');
+$role{ascii} = $node->safe_psql('postgres', "$roles 'ascii'");
+check_login('übung', $_, $role{ascii}, $_) foreach ('ascii', 'ASCII');
+check_login('übung', $_, 'none', $_) foreach ('Ascii', 'Jürgen');
+
+foreach my $db ('login_latin1', 'login_sql_ascii', 'übung')
+{
+	check_login($db, $_, $role{jurgen}, $_) foreach ('jürgen', 'JÜRGEN');
+	check_login($db, $_, 'none', $_) foreach ('björn', 'BJÖRN', 'günter', 'GÜNTER');
+	check_login($db, "bj\xF6rn", $role{bjorn}, 'björn in LATIN1');
+	check_login($db, "BJ\xF6RN", $role{bjorn}, 'BJöRN in LATIN1');
+	check_login($db, "BJ\xD6RN", 'none', 'BJÖRN in LATIN1');
+	check_login($db, 'gÜnter', $role{old_gunter}, 'gÜnter');
+}
+ora_sql('CREATE ROLE GÜNTER LOGIN', 'übung');
+$role{new_gunter} = $node->safe_psql('übung', "$roles 'günter'");
+foreach my $db ('login_latin1', 'login_sql_ascii', 'übung')
+{
+	check_login($db, 'GÜNTER', $role{new_gunter}, 'GÜNTER with both roles');
+	check_login($db, 'gÜnter', $role{old_gunter}, 'gÜnter with both roles');
+}
+is(scalar(keys %{ { reverse %role } }), 5, 'different roles');
+$node->safe_psql('login_latin1', 'DROP ROLE "björn"');
+$node->safe_psql('übung', 'DROP ROLE "günter", "gÜnter", ascii');
+$node->safe_psql('postgres', "DROP DATABASE login_$_") foreach ('latin1', 'sql_ascii');
+
 # The same role in all statements, in the grants and in psql's \connect
 ora_sql(q{
 CREATE USER Müller IDENTIFIED BY "Pass Ä";

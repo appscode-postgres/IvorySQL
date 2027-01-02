@@ -2235,6 +2235,10 @@ SELECT column_name FROM user_tab_columns WHERE column_name = 'GRÖßE';
      The names of roles and databases are converted at the login if the client
      sends them in <acronym>UTF-8</acronym>.  In another encoding, only the letters
      A to Z are.
+     As before, this is only done for names that are completely in
+     upper case.  A name in upper and lower case, such as <literal>Jürgen</literal>,
+     is taken as if it were in double quotes, and doesn't find the role
+     <literal>jürgen</literal>.
     </para>
    </listitem>
   </itemizedlist>
