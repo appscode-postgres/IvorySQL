@@ -17743,7 +17743,7 @@ plsql_declarations:
 
 plsql_declaration:
 		FUNCTION ora_func_name opt_ora_func_args_with_defaults
-		RETURN func_return
+		RETURN func_return opt_with_function_clauses
 		ora_func_is_or_as Sconst ';'
 			{
 				InlineFunctionDef *n = makeNode(InlineFunctionDef);
@@ -17761,7 +17761,7 @@ plsql_declaration:
 				n->args = $3;
 				n->rettype = $5;
 				n->is_proc = false;
-				n->src = $7;
+				n->src = $8;
 				n->location = @2;
 				$$ = (Node *) n;
 			}
@@ -17782,6 +17782,17 @@ plsql_declaration:
 				n->location = @2;
 				$$ = (Node *) n;
 			}
+		;
+
+/*
+ * These clauses allow the server to call the function less often, or in several
+ * processes.  They don't change the result, and we don't make use of them.
+ */
+opt_with_function_clauses:
+		opt_with_function_clauses DETERMINISTIC
+		| opt_with_function_clauses ora_result_cache_clause
+		| opt_with_function_clauses ora_parallel_enable_clause
+		| /*EMPTY*/
 		;
 
 cte_list:

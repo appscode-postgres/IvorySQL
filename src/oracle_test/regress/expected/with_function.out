@@ -460,3 +460,114 @@ SELECT * FROM wf_ctas;
 
 DROP TABLE wf_ctas;
 DROP TABLE wf_ins;
+-- N03: a large table: the functions are not in the worker processes, so there
+-- is no parallel plan, unlike for the same query without them
+CREATE TABLE wf_big (a NUMBER) WITH (parallel_workers = 2);
+INSERT INTO wf_big SELECT LEVEL FROM dual CONNECT BY LEVEL <= 20000;
+ANALYZE wf_big;
+SET parallel_setup_cost = 0;
+SET parallel_tuple_cost = 0;
+EXPLAIN (COSTS OFF) SELECT COUNT(a + 1) FROM wf_big;
+                  QUERY PLAN                   
+-----------------------------------------------
+ Finalize Aggregate
+   ->  Gather
+         Workers Planned: 2
+         ->  Partial Aggregate
+               ->  Parallel Seq Scan on wf_big
+(5 rows)
+
+EXPLAIN (COSTS OFF)
+WITH FUNCTION wf_n(x NUMBER) RETURN NUMBER IS BEGIN RETURN x + 1; END;
+SELECT COUNT(wf_n(a)) FROM wf_big;
+                     QUERY PLAN                      
+-----------------------------------------------------
+ Aggregate
+   ->  Seq Scan on wf_big
+ WITH Function: wf_n(x sys.number) RETURN sys.number
+(3 rows)
+
+WITH FUNCTION wf_n(x NUMBER) RETURN NUMBER IS BEGIN RETURN x + 1; END;
+SELECT COUNT(wf_n(a)) FROM wf_big WHERE wf_n(a) > 3;
+ count 
+-------
+ 19998
+(1 row)
+
+WITH FUNCTION wf_n(x NUMBER) RETURN NUMBER IS BEGIN RETURN x + 1; END;
+SELECT SUM(c) FROM (SELECT wf_n(a) c FROM wf_big GROUP BY wf_n(a) HAVING wf_n(MAX(a)) > 1);
+    sum    
+-----------
+ 200030000
+(1 row)
+
+WITH FUNCTION wf_n(x NUMBER) RETURN NUMBER IS BEGIN RETURN x + 1; END;
+SELECT COUNT(*) FROM wf_big WHERE a < (SELECT wf_n(9) FROM dual);
+ count 
+-------
+     9
+(1 row)
+
+RESET parallel_setup_cost;
+RESET parallel_tuple_cost;
+DROP TABLE wf_big;
+-- N04: a table with rules
+CREATE TABLE wf_rule (a NUMBER, b NUMBER);
+CREATE TABLE wf_rule_log (what VARCHAR2(10), a NUMBER);
+CREATE RULE wf_also AS ON INSERT TO wf_rule DO ALSO INSERT INTO wf_rule_log VALUES ('also', NEW.a);
+CREATE RULE wf_also2 AS ON INSERT TO wf_rule WHERE NEW.b > 5 DO ALSO INSERT INTO wf_rule_log SELECT 'large', NEW.b FROM dual;
+CREATE RULE wf_upd AS ON UPDATE TO wf_rule DO INSTEAD INSERT INTO wf_rule_log VALUES ('update', NEW.a);
+WITH FUNCTION wf_n(x NUMBER) RETURN NUMBER IS BEGIN RETURN x + 1; END;
+INSERT INTO wf_rule SELECT wf_n(LEVEL), wf_n(LEVEL * 3) FROM dual CONNECT BY LEVEL <= 2;
+BEGIN
+  EXECUTE IMMEDIATE 'INSERT INTO wf_rule
+    WITH FUNCTION wf_n(x NUMBER) RETURN NUMBER IS BEGIN RETURN x + 1; END;
+    SELECT wf_n(20), 0 FROM dual';
+END;
+/
+WITH FUNCTION wf_n(x NUMBER) RETURN NUMBER IS BEGIN RETURN x + 1; END;
+UPDATE wf_rule SET a = wf_n(a + 100) WHERE wf_n(a) < 5;
+SELECT * FROM wf_rule ORDER BY a;
+ a  | b 
+----+---
+ 2  | 4
+ 3  | 7
+ 21 | 0
+(3 rows)
+
+SELECT * FROM wf_rule_log ORDER BY what, a;
+  what  |  a  
+--------+-----
+ also   | 2
+ also   | 3
+ also   | 21
+ large  | 7
+ update | 103
+ update | 104
+(6 rows)
+
+DROP TABLE wf_rule;
+DROP TABLE wf_rule_log;
+-- N05: DETERMINISTIC, RESULT_CACHE and PARALLEL_ENABLE
+WITH FUNCTION wf_n(x NUMBER) RETURN NUMBER DETERMINISTIC IS BEGIN RETURN x + 1; END;
+SELECT wf_n(1), wf_n(LEVEL) FROM dual CONNECT BY LEVEL <= wf_n(1);
+ wf_n | wf_n 
+------+------
+ 2    | 2
+ 2    | 3
+(2 rows)
+
+WITH FUNCTION wf_n(x NUMBER) RETURN NUMBER RESULT_CACHE AS BEGIN RETURN x + 1; END;
+  FUNCTION wf_m(x VARCHAR2 DEFAULT 'x') RETURN VARCHAR2 DETERMINISTIC PARALLEL_ENABLE IS BEGIN RETURN x || wf_n(2); END;
+SELECT wf_n(1), wf_m('a'), wf_m FROM dual;
+ wf_n | wf_m | wf_m 
+------+------+------
+ 2    | a3   | x3
+(1 row)
+
+SELECT deterministic FROM (SELECT 1 AS deterministic FROM dual);
+ deterministic 
+---------------
+             1
+(1 row)
+
