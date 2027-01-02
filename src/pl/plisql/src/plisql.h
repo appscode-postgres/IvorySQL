@@ -2410,6 +2410,7 @@ extern void plisql_create_econtext_in(PLiSQL_execstate * estate,
 									  SubTransactionId subid);
 extern void plisql_destroy_econtext(PLiSQL_execstate * estate);
 extern void plisql_drop_econtexts(PLiSQL_execstate * estate);
+extern void plisql_drop_private_econtexts(EState *simple_eval_estate);
 extern void plisql_xact_cb(XactEvent event, void *arg);
 extern void plisql_subxact_cb(SubXactEvent event, SubTransactionId mySubid,
 							  SubTransactionId parentSubid, void *arg);
