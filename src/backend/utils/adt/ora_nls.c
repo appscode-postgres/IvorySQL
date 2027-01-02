@@ -1220,6 +1220,32 @@ ora_set_iso_datetime_io(IsoDatetimeIO value)
 								 GUC_ACTION_SAVE, true, 0, false);
 }
 
+/*
+ * For the server's own use of expressions as text, which it writes and reads
+ * again.  Settings of the session must not change them: its formats for dates can
+ * leave out the time or the century, an empty string can become NULL, and numbers
+ * with a floating point can lose digits.  This begins a new nesting level for
+ * settings, which the caller ends with AtEOXact_GUC().  It does nothing in
+ * databases that aren't in Oracle mode.
+ */
+int
+ora_begin_exact_text(void)
+{
+	int			nestlevel = NewGUCNestLevel();
+
+	if (database_mode == DB_ORACLE)
+	{
+		ora_set_iso_datetime_io(ISO_DATETIME_GMT);
+		(void) set_config_option("ivorysql.enable_emptystring_to_NULL", "off",
+								 PGC_USERSET, PGC_S_SESSION,
+								 GUC_ACTION_SAVE, true, 0, false);
+		(void) set_config_option("extra_float_digits", "1",
+								 PGC_USERSET, PGC_S_SESSION,
+								 GUC_ACTION_SAVE, true, 0, false);
+	}
+	return nestlevel;
+}
+
 static pg_tz *
 iso_time_zone(void)
 {
