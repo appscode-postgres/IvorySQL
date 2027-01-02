@@ -3991,18 +3991,14 @@
 -RETURN integer
 +RETURN number
 @@
--CREATE OR REPLACE FUNCTION public.test_subproc_funcINOUT a integer
--RETURN integer
-+CREATE OR REPLACE FUNCTION public.test_subproc_funcINOUT a number
-+RETURN number
+-CREATE OR REPLACE FUNCTION public.test_subproc_funcINOUT a integer RETURN integer AUTHID DEFINER IS
++CREATE OR REPLACE FUNCTION public.test_subproc_funcINOUT a number RETURN number AUTHID DEFINER IS
 @@
 -RETURN integer
 +RETURN number
 @@
--CREATE OR REPLACE FUNCTION public.test_subproc_funcINOUT a integer
--RETURN integer
-+CREATE OR REPLACE FUNCTION public.test_subproc_funcINOUT a number
-+RETURN number
+-CREATE OR REPLACE FUNCTION public.test_subproc_funcINOUT a integer RETURN integer AUTHID DEFINER IS
++CREATE OR REPLACE FUNCTION public.test_subproc_funcINOUT a number RETURN number AUTHID DEFINER IS
 @@
 -0|1
 +0.2|1
@@ -4021,8 +4017,8 @@
 +drop cascades to function test_schema.test_p1number
 === ora_force_view
 @@
--PL/iSQL function ftest193integer line 3 at SQL statement
-+PL/iSQL function ftest193number line 3 at SQL statement
+-PL/iSQL function ftest193integer line 4 at SQL statement
++PL/iSQL function ftest193number line 4 at SQL statement
 === ora_interval_partition
 @@
 -n3|n3_sys_p1|partition_name=sys_p1 interval_partition=true|FOR VALUES FROM 2000000000 TO MAXVALUE
@@ -4306,11 +4302,8 @@
 +NOTICE: type reference p2.b%TYPE converted to number
 === ora_definitions
 @@
--FUNCTION|FUN F|1|FUNCTION "APP S"."FUN F""P ARG" integer, q "OBJ T"
-+FUNCTION|FUN F|1|FUNCTION "APP S"."FUN F""P ARG" number, q "OBJ T"
-@@
--FUNCTION|FUN F|2|RETURN integer
-+FUNCTION|FUN F|2|RETURN number
+-FUNCTION|FUN F|1|FUNCTION "APP S"."FUN F""P ARG" integer, q "OBJ T" RETURN integer AUTHID DEFINER IS "L VAR" int; BEGIN "L VAR" := "P ARG" + q."SUM F"; RETURN "L VAR"; END;
++FUNCTION|FUN F|1|FUNCTION "APP S"."FUN F""P ARG" number, q "OBJ T" RETURN number AUTHID DEFINER IS "L VAR" int; BEGIN "L VAR" := "P ARG" + q."SUM F"; RETURN "L VAR"; END;
 === ora_view_use
 @@
 -NOTICE: type reference v2.Mixed Case%TYPE converted to integer
@@ -4324,8 +4317,8 @@
 +ERROR: invalid input syntax for type numeric: "y"
 === ora_global_temp
 @@
--PL/iSQL function gt_auto_pinteger,pg_catalog.bool line 4 at SQL statement
-+PL/iSQL function gt_auto_pnumber,pg_catalog.bool line 4 at SQL statement
+-PL/iSQL function gt_auto_pinteger,pg_catalog.bool line 5 at SQL statement
++PL/iSQL function gt_auto_pnumber,pg_catalog.bool line 5 at SQL statement
 === ora_recursive_with
 @@
 -c|pg_catalog.int8||||plain|

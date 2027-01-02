@@ -51,6 +51,52 @@ CREATE TYPE invoker AUTHID CURRENT_USER AS OBJECT (a NUMBER, MEMBER FUNCTION who
 /
 CREATE TYPE BODY invoker AS MEMBER FUNCTION who RETURN VARCHAR2 IS BEGIN RETURN current_user; END; END;
 /
+-- Headers of several lines: the stored bodies begin with empty lines
+CREATE TYPE lines_o AS OBJECT (a NUMBER, MEMBER FUNCTION f RETURN NUMBER);
+/
+CREATE OR REPLACE
+TYPE BODY
+
+  lines_o
+AS
+
+  MEMBER FUNCTION f RETURN NUMBER IS
+  BEGIN
+    RETURN 1 / SELF.a;
+  END;
+
+END;
+/
+CREATE PACKAGE
+  lines_k
+IS
+
+  PROCEDURE p(a NUMBER);
+END;
+/
+CREATE PACKAGE BODY
+  lines_k IS
+
+  PROCEDURE p(a NUMBER) IS
+
+  BEGIN
+    NULL;
+  END;
+END;
+/
+CREATE PROCEDURE lines_p
+(
+  a IN NUMBER,
+  b IN VARCHAR2 DEFAULT 'x'
+)
+IS
+
+  v NUMBER;
+BEGIN
+
+  v := a;
+END;
+/
 -- Collection types, used by a table, a view, a routine and another type
 CREATE TYPE c_nums AS TABLE OF NUMBER(5,1);
 CREATE TYPE c_names AS VARRAY(3) OF VARCHAR2(5) NOT NULL;
