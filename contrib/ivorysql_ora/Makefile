@@ -119,6 +119,7 @@ ENCODING = UTF8
 ORA_REGRESS = \
 	ora_character \
 	ora_datetime \
+	ora_exact_text \
 	ora_interval \
 	ora_number \
 	ora_number_output \
