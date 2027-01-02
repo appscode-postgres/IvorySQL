@@ -23,6 +23,7 @@
 extern int	OraChooseCandidate(int nargs, const Oid *argtypes,
 							   int ncandidates, Oid **declared,
 							   const int *pathpos);
+extern bool OraIsNumberType(Oid type);
 extern FuncCandidateList OraSelectUnknownCandidate(int nargs,
 												   const Oid *argtypes,
 												   FuncCandidateList candidates);

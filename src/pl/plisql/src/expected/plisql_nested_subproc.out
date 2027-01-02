@@ -743,7 +743,7 @@ begin
     ret := square(23,24);
     raise info '%', ret;
 end; $$ language plisql;
-INFO:  double mds2=2.4E+001
+INFO:  int8 mds2=24
 INFO:  529
  --test ok
  --print text mds2=abc 529
