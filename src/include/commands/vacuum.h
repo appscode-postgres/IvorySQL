@@ -439,6 +439,10 @@ extern HeapTuple build_statistic_tuple(Oid relid, int attnum, bool inh,
 									   TupleDesc tupdesc,
 									   HeapTuple oldtup);
 extern bool std_typanalyze(VacAttrStats *stats);
+extern void compute_attr_stats(Relation onerel, VacAttrStats *stats,
+							   AnalyzeAttrFetchFunc fetchfunc,
+							   int samplerows, double totalrows);
+extern void analyze_comparison_failed(Relation onerel, ErrorData *edata);
 
 /* in utils/misc/sampling.c --- duplicate of declarations in utils/sampling.h */
 extern double anl_random_fract(void);

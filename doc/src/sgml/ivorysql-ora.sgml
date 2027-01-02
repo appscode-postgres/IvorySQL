@@ -3948,6 +3948,25 @@ SELECT o.id, o.buyer INTO i, v FROM orders o WHERE o.id = 1;
   </para>
  </sect2>
 
+ <sect2 id="ivorysql-ora-analyze-objects">
+  <title>Statistics for Columns with Objects</title>
+
+  <para>
+   <command>ANALYZE</command> compares values.  For a column of an object type, it
+   runs the <literal>MAP</literal> or <literal>ORDER</literal> method of the type, as
+   the owner of the table.  If the method raises an error, or if the owner has no
+   privilege for it, a warning is shown, and the column only gets the share of nulls
+   and the average width.  All other columns have their usual statistics.
+  </para>
+
+  <para>
+   Without such a method, objects have no order, and two of them are equal if all their
+   attributes are.  So there are no histograms of such a column, and no extended
+   statistics with other columns.  Queries that need an order, and
+   <command>CREATE INDEX</command>, still raise an error.
+  </para>
+ </sect2>
+
  <sect2 id="ivorysql-ora-methods">
   <title>Methods and <type>XMLTYPE</type></title>
 

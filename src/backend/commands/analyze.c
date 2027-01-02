@@ -51,7 +51,9 @@
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/ora_compatible.h"
 #include "utils/pg_rusage.h"
+#include "utils/resowner.h"
 #include "utils/sampling.h"
 #include "utils/sortsupport.h"
 #include "utils/syscache.h"
@@ -74,6 +76,7 @@ int			default_statistics_target = 100;
 /* A few variables that don't seem worth passing around as parameters */
 static MemoryContext anl_context = NULL;
 static BufferAccessStrategy vac_strategy;
+static bool comparison_failed;	/* see analyze_comparison_failed() */
 
 
 static void do_analyze_rel(Relation onerel,
@@ -126,6 +129,7 @@ analyze_rel(Oid relid, RangeVar *relation,
 
 	/* Set up static variables */
 	vac_strategy = bstrategy;
+	comparison_failed = false;
 
 	/*
 	 * Check for user-requested abort.
@@ -607,7 +611,7 @@ do_analyze_rel(Relation onerel, const VacuumParams *params,
 
 			stats->rows = rows;
 			stats->tupDesc = onerel->rd_att;
-			stats->compute_stats(stats,
+			compute_attr_stats(onerel, stats,
 								 std_fetch_func,
 								 numrows,
 								 totalrows);
@@ -1049,7 +1053,7 @@ compute_index_stats(Relation onerel, double totalrows,
 				stats->exprvals = exprvals + i;
 				stats->exprnulls = exprnulls + i;
 				stats->rowstride = attr_cnt;
-				stats->compute_stats(stats,
+				compute_attr_stats(onerel, stats,
 									 ind_fetch_func,
 									 numindexrows,
 									 totalindexrows);
@@ -2016,6 +2020,89 @@ static int	analyze_mcv_list(int *mcv_counts,
 
 
 /*
+ * An error in a comparison with a MAP or ORDER method of the user isn't a reason
+ * not to have the other statistics of a table.  Raise it again if it has nothing
+ * to do with the comparison.  Otherwise it becomes a warning.
+ */
+void
+analyze_comparison_failed(Relation onerel, ErrorData *edata)
+{
+	int			category = ERRCODE_TO_CATEGORY(edata->sqlerrcode);
+
+	if (category == ERRCODE_OPERATOR_INTERVENTION ||
+		category == ERRCODE_INSUFFICIENT_RESOURCES ||
+		category == ERRCODE_SYSTEM_ERROR)
+		ReThrowError(edata);
+
+	/* Once for each table is enough */
+	if (comparison_failed)
+		return;
+	comparison_failed = true;
+	ereport(WARNING,
+			(errcode(edata->sqlerrcode),
+			 errmsg("some statistics of table \"%s\" are missing because a comparison of objects failed",
+					RelationGetRelationName(onerel)),
+			 errdetail("%s", edata->message),
+			 errhint("The MAP and ORDER methods of an object type must work for all its values, and for the owner of the table.")));
+}
+
+/*
+ * Compute the statistics of a column or expression.  If that runs methods of
+ * users, which can fail, and one does, compute what needs no comparison.
+ */
+void
+compute_attr_stats(Relation onerel, VacAttrStats *stats,
+				   AnalyzeAttrFetchFunc fetchfunc, int samplerows, double totalrows)
+{
+	bool		eq = true;
+	bool		lt = true;
+	MemoryContext oldcontext = CurrentMemoryContext;
+	ResourceOwner oldowner = CurrentResourceOwner;
+
+	if (ora_object_comparison(stats->attrtypid, &eq, &lt) != ORA_COMPARES_WITH_METHODS)
+	{
+		stats->compute_stats(stats, fetchfunc, samplerows, totalrows);
+		return;
+	}
+
+	BeginInternalSubTransaction(NULL);
+	MemoryContextSwitchTo(oldcontext);
+	PG_TRY();
+	{
+		stats->compute_stats(stats, fetchfunc, samplerows, totalrows);
+		ReleaseCurrentSubTransaction();
+		MemoryContextSwitchTo(oldcontext);
+		CurrentResourceOwner = oldowner;
+	}
+	PG_CATCH();
+	{
+		ErrorData  *edata;
+
+		MemoryContextSwitchTo(oldcontext);
+		edata = CopyErrorData();
+		FlushErrorState();
+		RollbackAndReleaseCurrentSubTransaction();
+		MemoryContextSwitchTo(oldcontext);
+		CurrentResourceOwner = oldowner;
+		analyze_comparison_failed(onerel, edata);
+
+		stats->stats_valid = false;
+		for (int k = 0; k < STATISTIC_NUM_SLOTS; k++)
+		{
+			stats->stakind[k] = 0;
+			stats->staop[k] = InvalidOid;
+			stats->stacoll[k] = InvalidOid;
+			stats->numnumbers[k] = 0;
+			stats->stanumbers[k] = NULL;
+			stats->numvalues[k] = 0;
+			stats->stavalues[k] = NULL;
+		}
+		compute_trivial_stats(stats, fetchfunc, samplerows, totalrows);
+	}
+	PG_END_TRY();
+}
+
+/*
  * std_typanalyze -- the default type-specific typanalyze function
  */
 bool
@@ -2024,6 +2111,8 @@ std_typanalyze(VacAttrStats *stats)
 	Oid			ltopr;
 	Oid			eqopr;
 	StdAnalyzeData *mystats;
+	bool		can_eq;
+	bool		can_lt;
 
 	/* If the attstattarget column is negative, use the default value */
 	if (stats->attstattarget < 0)
@@ -2034,6 +2123,15 @@ std_typanalyze(VacAttrStats *stats)
 							 false, false, false,
 							 &ltopr, &eqopr, NULL,
 							 NULL);
+
+	/* Objects of some types can't be compared, which only shows in a comparison */
+	can_eq = OidIsValid(eqopr);
+	can_lt = OidIsValid(ltopr);
+	(void) ora_object_comparison(stats->attrtypid, &can_eq, &can_lt);
+	if (!can_eq)
+		eqopr = InvalidOid;
+	if (!can_lt)
+		ltopr = InvalidOid;
 
 	/* Save the operator info for compute_stats routines */
 	mystats = palloc_object(StdAnalyzeData);
