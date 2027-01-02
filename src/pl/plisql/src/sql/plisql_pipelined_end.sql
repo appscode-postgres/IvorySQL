@@ -155,6 +155,63 @@ END;
 SELECT * FROM TABLE(pe_auto());
 DECLARE v pe_num; BEGIN v := pe_auto(); END;
 /
+-- it can end its transaction between the rows, also if NO_DATA_FOUND follows
+CREATE TABLE pe_writelog (id NUMBER, t VARCHAR2(20));
+CREATE FUNCTION pe_writes (what VARCHAR2) RETURN pe_num PIPELINED IS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  n NUMBER;
+BEGIN
+  INSERT INTO pe_writelog VALUES (1, what);
+  IF what = 'open' THEN
+    RETURN;
+  END IF;
+  COMMIT;
+  PIPE ROW (1);
+  IF what = 'commit' THEN
+    INSERT INTO pe_writelog VALUES (2, what);
+    COMMIT;
+  ELSIF what = 'rollback' THEN
+    INSERT INTO pe_writelog VALUES (3, what);
+    ROLLBACK;
+  ELSIF what = 'savepoint' THEN
+    INSERT INTO pe_writelog VALUES (4, what);
+    SAVEPOINT s;
+    INSERT INTO pe_writelog VALUES (5, what);
+    ROLLBACK TO s;
+    COMMIT;
+  ELSIF what = 'no data' THEN
+    SELECT 1 INTO n FROM dual WHERE 1 = 0;
+  ELSIF what = 'no data, open' THEN
+    INSERT INTO pe_writelog VALUES (6, what);
+    SAVEPOINT s;
+    INSERT INTO pe_writelog VALUES (7, what);
+    SELECT 1 INTO n FROM dual WHERE 1 = 0;
+  ELSIF what = 'error' THEN
+    INSERT INTO pe_writelog VALUES (8, what);
+    n := 1 / 0;
+  END IF;
+  PIPE ROW (2);
+  RETURN;
+END;
+/
+SELECT * FROM TABLE(pe_writes('commit'));
+SELECT * FROM TABLE(pe_writes('rollback'));
+SELECT * FROM TABLE(pe_writes('savepoint'));
+SELECT * FROM TABLE(pe_writes('no data'));
+-- an exception that leaves it rolls back what was not committed
+SELECT * FROM TABLE(pe_writes('no data, open'));
+SELECT * FROM TABLE(pe_writes('error'));
+SELECT * FROM TABLE(pe_writes('open'));
+SELECT * FROM pe_writelog ORDER BY t, id;
+DELETE FROM pe_writelog;
+-- what it has committed doesn't depend on the query
+BEGIN;
+INSERT INTO pe_writelog VALUES (9, 'caller');
+SELECT a.COLUMN_VALUE AS a, b.COLUMN_VALUE AS b FROM TABLE(pe_writes('commit')) a, TABLE(pe_writes('no data')) b;
+ROLLBACK;
+SELECT * FROM pe_writelog ORDER BY t, id;
+DROP FUNCTION pe_writes;
+DROP TABLE pe_writelog;
 -- a query calls a function, and that the pipelined one
 CREATE FUNCTION pe_nested RETURN NUMBER IS v pe_num; BEGIN v := pe_rows('into'); RETURN v.COUNT; END;
 /
