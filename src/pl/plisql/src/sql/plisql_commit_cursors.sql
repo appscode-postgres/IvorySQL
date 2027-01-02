@@ -236,6 +236,37 @@ CALL to_client(NULL, 1) \bind \sendpipeline
 FETCH ALL res \bind \sendpipeline
 \endpipeline
 SELECT * FROM open_cursors;
+-- it stays open until the client closes it, also in other transactions
+CREATE PROCEDURE to_client2(how int, c IN OUT sys_refcursor, d OUT sys_refcursor, e sys_refcursor) IS
+  v int; x sys_refcursor; PROCEDURE p IS BEGIN COMMIT; END;
+BEGIN
+  c := 'res'; d := 'res2'; x := 'other'; OPEN x FOR SELECT 0;
+  IF how <> 3 THEN p; END IF;
+  OPEN c FOR SELECT a FROM t WHERE a < 6 ORDER BY a; FETCH c INTO v;
+  OPEN d FOR SELECT a FROM t WHERE a < 3 ORDER BY a FOR UPDATE;
+END;
+/
+CALL to_client(NULL, 0);
+FETCH 1 res;
+BEGIN; INSERT INTO t VALUES (0, ''); FETCH 1 res; ROLLBACK;
+CALL to_client(NULL, 0);
+SELECT * FROM open_cursors;
+FETCH 2 res; CLOSE res; FETCH 1 res;
+CALL to_client2(0, NULL, NULL, NULL);
+SELECT * FROM open_cursors;
+FETCH ALL res; FETCH ALL res2; CLOSE res2; CLOSE res;
+-- the client has begun a transaction block
+BEGIN; CALL to_client2(0, NULL, NULL, NULL); FETCH 1 res; CALL to_client2(0, NULL, NULL, NULL); ROLLBACK;
+BEGIN; CALL to_client(NULL, 0); SAVEPOINT s; FETCH 1 res; ROLLBACK TO s; COMMIT; FETCH 1 res; CLOSE res;
+BEGIN; CALL to_client2(0, NULL, NULL, NULL); FETCH 1 res; COMMIT; SELECT * FROM open_cursors;
+FETCH 1 res; FETCH 1 res2; BEGIN; BEGIN ROLLBACK; COMMIT; END;
+/
+FETCH 1 res; CLOSE res; CLOSE res2; ROLLBACK;
+BEGIN; CALL to_client2(0, NULL, NULL, NULL); ROLLBACK; FETCH 1 res;
+-- but not without a COMMIT, when the client can use a transaction block
+CALL to_client2(3, NULL, NULL, NULL); FETCH ALL res;
+BEGIN; CALL to_client2(3, NULL, NULL, NULL); FETCH ALL res; FETCH ALL res2; COMMIT; FETCH ALL res;
+SELECT * FROM open_cursors;
 -- 10 the query keeps the rights of the user who has opened it
 CREATE ROLE regress_cc_user;
 GRANT USAGE ON SCHEMA cc TO regress_cc_user;

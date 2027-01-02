@@ -369,6 +369,184 @@ SELECT * FROM open_cursors;
 -----------+-------------
 (0 rows)
 
+-- it stays open until the client closes it, also in other transactions
+CREATE PROCEDURE to_client2(how int, c IN OUT sys_refcursor, d OUT sys_refcursor, e sys_refcursor) IS
+  v int; x sys_refcursor; PROCEDURE p IS BEGIN COMMIT; END;
+BEGIN
+  c := 'res'; d := 'res2'; x := 'other'; OPEN x FOR SELECT 0;
+  IF how <> 3 THEN p; END IF;
+  OPEN c FOR SELECT a FROM t WHERE a < 6 ORDER BY a; FETCH c INTO v;
+  OPEN d FOR SELECT a FROM t WHERE a < 3 ORDER BY a FOR UPDATE;
+END;
+/
+CALL to_client(NULL, 0);
+  c  
+-----
+ res
+(1 row)
+
+FETCH 1 res;
+ a 
+---
+ 1
+(1 row)
+
+BEGIN; INSERT INTO t VALUES (0, ''); FETCH 1 res; ROLLBACK;
+ a 
+---
+ 2
+(1 row)
+
+CALL to_client(NULL, 0);
+  c  
+-----
+ res
+(1 row)
+
+SELECT * FROM open_cursors;
+               statement                | is_holdable 
+----------------------------------------+-------------
+ SELECT a FROM t WHERE a < 4 ORDER BY a | t
+(1 row)
+
+FETCH 2 res; CLOSE res; FETCH 1 res;
+ a 
+---
+ 1
+ 2
+(2 rows)
+
+ERROR:  cursor "res" does not exist
+CALL to_client2(0, NULL, NULL, NULL);
+  c  |  d   
+-----+------
+ res | res2
+(1 row)
+
+SELECT * FROM open_cursors;
+                     statement                     | is_holdable 
+---------------------------------------------------+-------------
+ SELECT a FROM t WHERE a < 6 ORDER BY a            | t
+ SELECT a FROM t WHERE a < 3 ORDER BY a FOR UPDATE | t
+(2 rows)
+
+FETCH ALL res; FETCH ALL res2; CLOSE res2; CLOSE res;
+ a 
+---
+ 2
+ 3
+ 4
+ 5
+(4 rows)
+
+ERROR:  fetch out of sequence
+DETAIL:  The cursor was opened FOR UPDATE, and after that its transaction has ended or was rolled back.
+-- the client has begun a transaction block
+BEGIN; CALL to_client2(0, NULL, NULL, NULL); FETCH 1 res; CALL to_client2(0, NULL, NULL, NULL); ROLLBACK;
+  c  |  d   
+-----+------
+ res | res2
+(1 row)
+
+ a 
+---
+ 2
+(1 row)
+
+  c  |  d   
+-----+------
+ res | res2
+(1 row)
+
+BEGIN; CALL to_client(NULL, 0); SAVEPOINT s; FETCH 1 res; ROLLBACK TO s; COMMIT; FETCH 1 res; CLOSE res;
+  c  
+-----
+ res
+(1 row)
+
+ a 
+---
+ 1
+(1 row)
+
+ a 
+---
+ 2
+(1 row)
+
+BEGIN; CALL to_client2(0, NULL, NULL, NULL); FETCH 1 res; COMMIT; SELECT * FROM open_cursors;
+  c  |  d   
+-----+------
+ res | res2
+(1 row)
+
+ a 
+---
+ 2
+(1 row)
+
+                     statement                     | is_holdable 
+---------------------------------------------------+-------------
+ SELECT a FROM t WHERE a < 6 ORDER BY a            | t
+ SELECT a FROM t WHERE a < 3 ORDER BY a FOR UPDATE | t
+(2 rows)
+
+FETCH 1 res; FETCH 1 res2; BEGIN; BEGIN ROLLBACK; COMMIT; END;
+ a 
+---
+ 3
+(1 row)
+
+ERROR:  fetch out of sequence
+DETAIL:  The cursor was opened FOR UPDATE, and after that its transaction has ended or was rolled back.
+/
+FETCH 1 res; CLOSE res; CLOSE res2; ROLLBACK;
+ a 
+---
+ 4
+(1 row)
+
+BEGIN; CALL to_client2(0, NULL, NULL, NULL); ROLLBACK; FETCH 1 res;
+  c  |  d   
+-----+------
+ res | res2
+(1 row)
+
+ERROR:  cursor "res" does not exist
+-- but not without a COMMIT, when the client can use a transaction block
+CALL to_client2(3, NULL, NULL, NULL); FETCH ALL res;
+  c  |  d   
+-----+------
+ res | res2
+(1 row)
+
+ERROR:  cursor "res" does not exist
+BEGIN; CALL to_client2(3, NULL, NULL, NULL); FETCH ALL res; FETCH ALL res2; COMMIT; FETCH ALL res;
+  c  |  d   
+-----+------
+ res | res2
+(1 row)
+
+ a 
+---
+ 2
+ 3
+ 4
+ 5
+(4 rows)
+
+ a 
+---
+ 1
+ 2
+(2 rows)
+
+ERROR:  cursor "res" does not exist
+SELECT * FROM open_cursors;
+ statement | is_holdable 
+-----------+-------------
+(0 rows)
+
 -- 10 the query keeps the rights of the user who has opened it
 CREATE ROLE regress_cc_user;
 GRANT USAGE ON SCHEMA cc TO regress_cc_user;

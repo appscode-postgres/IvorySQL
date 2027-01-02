@@ -318,8 +318,23 @@ END;
   </para>
 
   <para>
-   In such a block, each statement that changes something needs its own
-   transaction ID, and so does each iteration of <literal>FORALL</literal>.
+   The cursors of the program stay open, except that one with
+   <literal>FOR UPDATE</literal> cannot fetch any more rows.  Those that are
+   still open when the command of the client is done are closed at the end of its
+   transaction.  But if a block or procedure that the client has called ends a
+   transaction itself, the cursors that it returns in <literal>OUT</literal> and
+   <literal>IN OUT</literal> parameters stay open until the client closes them or
+   the session ends, and the client can use their names in
+   <command>FETCH</command> in later transactions.  The exception is
+   <command>ROLLBACK</command> of the client: it closes the cursors that were
+   opened after the last <command>COMMIT</command> of the routine.  As the server
+   has to keep the remaining rows, clients should <command>CLOSE</command> such
+   cursors.
+  </para>
+
+  <para>
+   In a block with exception handlers, each statement that changes something needs
+   its own transaction ID, and so does each iteration of <literal>FORALL</literal>.
    When there are more than 64 of them, other sessions need much more time to
    read the rows that the transaction has written, until it ends, and a standby
    server that is started meanwhile accepts no connections before that.  A

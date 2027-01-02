@@ -108,7 +108,7 @@ show transaction_isolation; commit;
 -- 14 cursors that a procedure returns
 create procedure rc(c out sys_refcursor) is begin c := 'res'; open c for select g from generate_series(1, 3) g; commit; end;
 /
-begin; call rc(null); fetch 1 res; commit; fetch 1 res;
+begin; call rc(null); fetch 1 res; commit; fetch 1 res; close res;
 -- 15 many transactions don't need more and more memory
 create function used return int is r int; begin select sum(total_bytes) / 1024 into r from pg_backend_memory_contexts; return r; end;
 /

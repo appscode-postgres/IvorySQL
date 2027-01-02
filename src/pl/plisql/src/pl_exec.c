@@ -429,6 +429,8 @@ static int	exec_stmt_commit(PLiSQL_execstate * estate,
 static int	exec_stmt_rollback(PLiSQL_execstate * estate,
 							   PLiSQL_stmt_rollback * stmt);
 static void exec_transaction(bool is_commit, bool chain);
+static void keep_returned_cursors(PLiSQL_execstate * estate,
+								  PLiSQL_function * func);
 static void renew_econtext(PLiSQL_execstate * estate);
 
 static void plisql_estate_setup(PLiSQL_execstate * estate,
@@ -880,6 +882,8 @@ plisql_exec_function(PLiSQL_function * func, FunctionCallInfo fcinfo,
 				(errcode(ERRCODE_S_R_E_FUNCTION_EXECUTED_NO_RETURN_STATEMENT),
 				 errmsg("control reached end of function without RETURN")));
 	}
+
+	keep_returned_cursors(&estate, func);
 
 	/*
 	 * Anonymous block has out parameters
@@ -9609,6 +9613,7 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 	estate->caller = NULL;
 	estate->fcinfo = NULL;
 	estate->chain_level = GetCurrentTransactionNestLevel();
+	estate->start_lxid = MyLocalTransactionId;
 	estate->running_expr = NULL;
 	estate->statement_rollback = plisql_rolls_back_statements(func);
 	estate->lob_rollback.from = 0;
@@ -12073,6 +12078,62 @@ plisql_keep_cursor(Datum value)
 	if (PortalIsValid(portal))
 		portal->keepAtXactEnd = true;
 	pfree(name);
+}
+
+static void
+keep_returned_cursor(PLiSQL_execstate * estate, int dno)
+{
+	PLiSQL_var *var = (PLiSQL_var *) estate->datums[dno];
+	char	   *name;
+	Portal		portal;
+
+	/* the row of several OUT parameters */
+	if (var->dtype == PLISQL_DTYPE_ROW)
+	{
+		PLiSQL_row *row = (PLiSQL_row *) var;
+
+		for (int i = 0; i < row->nfields; i++)
+			keep_returned_cursor(estate, row->varnos[i]);
+		return;
+	}
+
+	if (var->dtype != PLISQL_DTYPE_VAR || var->isnull ||
+		var->datatype->typoid != REFCURSOROID ||
+		(var->info != PROARGMODE_OUT && var->info != PROARGMODE_INOUT))
+		return;
+	name = TextDatumGetCString(var->value);
+	portal = SPI_cursor_find(name);
+	if (PortalIsValid(portal) && portal->plCursor)
+	{
+		portal->cursorOptions |= CURSOR_OPT_HOLD;
+		portal->sessionCursor = true;
+	}
+	pfree(name);
+}
+
+/*
+ * In Oracle, the cursors that a routine returns to the client stay open when a
+ * transaction ends.  Without a transaction block, they would be closed before the
+ * client can send FETCH.  It can begin one before the call, but that doesn't help
+ * if the routine ends the transaction, because the client doesn't know which of
+ * them the cursors belong to.  So keep them open then, until the client closes
+ * them.
+ */
+static void
+keep_returned_cursors(PLiSQL_execstate * estate, PLiSQL_function * func)
+{
+	if (likely(estate->start_lxid == MyLocalTransactionId) ||
+		func->fn_is_autonomous || plisql_direct_caller(estate) != NULL ||
+		!plisql_called_by_client(estate))
+		return;
+
+	if (func->fn_prokind == PROKIND_ANONYMOUS_BLOCK)
+	{
+		for (int i = 0; i < func->fn_nargs; i++)
+			keep_returned_cursor(estate, func->fn_argvarnos[i]);
+	}
+	else if (func->out_param_varno >= 0)
+		keep_returned_cursor(estate, func->out_param_varno);
 }
 
 /*
