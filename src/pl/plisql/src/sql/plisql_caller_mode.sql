@@ -1,0 +1,226 @@
+--
+-- PL/iSQL runs in Oracle mode, whatever the mode of its caller is
+--
+CREATE TABLE cm_log (id serial, line varchar2(100));
+CREATE TABLE cm_t (a number);
+CREATE FUNCTION cm_mode(what text) RETURNS text LANGUAGE sql AS
+  'SELECT $1 || '': '' || current_setting(''ivorysql.compatible_mode'')';
+/
+
+-- Errors, and statements that end the transaction
+CREATE FUNCTION cm_check(n number) RETURN number IS
+  m number;
+BEGIN
+  SAVEPOINT s1;
+  INSERT INTO cm_log(line) VALUES ('check ' || n);
+  IF n = 1 THEN
+    RAISE ZERO_DIVIDE;
+  ELSIF n = 2 THEN
+    ROLLBACK TO s1;
+  ELSIF n = 3 THEN
+    ROLLBACK;
+  ELSIF n = 4 THEN
+    COMMIT;
+  END IF;
+  BEGIN
+    SELECT 1 / (n - 5) INTO m FROM dual;
+  EXCEPTION
+    WHEN ZERO_DIVIDE THEN m := 0;
+  END;
+  SELECT DECODE(m, 0, 50, NVL(NULL, n)) INTO m FROM dual;
+  RETURN m;
+END;
+/
+CREATE TABLE cm_c (a number CHECK (cm_check(a) > 0));
+SET ivorysql.compatible_mode = pg;
+DO $$
+BEGIN
+  FOR i IN 1..6 LOOP
+    BEGIN
+      INSERT INTO cm_c VALUES (i);
+      RAISE INFO '% inserted, %', i, cm_mode('mode');
+    EXCEPTION
+      WHEN OTHERS THEN RAISE INFO '% %, %', i, sqlerrm, cm_mode('mode');
+    END;
+  END LOOP;
+END $$;
+SELECT line FROM cm_log ORDER BY id;
+INSERT INTO cm_c VALUES (1);
+SELECT cm_mode('after an error');
+BEGIN;
+SAVEPOINT outside;
+INSERT INTO cm_c VALUES (1);
+ROLLBACK TO outside;
+SELECT cm_mode('after ROLLBACK TO');
+INSERT INTO cm_c VALUES (7);
+SELECT cm_mode('after success');
+ROLLBACK;
+
+-- COMMIT in an autonomous transaction
+SET ivorysql.compatible_mode = oracle;
+CREATE FUNCTION cm_autonomous(n number) RETURN number IS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  m number;
+BEGIN
+  INSERT INTO cm_log(line) VALUES ('first ' || n);
+  COMMIT;
+  INSERT INTO cm_log(line) SELECT 'second ' || NVL(NULL, n) FROM dual;
+  ROLLBACK;
+  SELECT NVL(NULL, n) INTO m FROM dual;
+  INSERT INTO cm_log(line) VALUES ('third ' || m);
+  COMMIT;
+  RETURN m;
+END;
+/
+CREATE TABLE cm_a (a number, b number DEFAULT cm_autonomous(7));
+TRUNCATE cm_log;
+SET ivorysql.compatible_mode = pg;
+BEGIN;
+INSERT INTO cm_a(a) VALUES (1) RETURNING b;
+SELECT cm_mode('after COMMIT');
+ROLLBACK;
+SELECT line FROM cm_log ORDER BY id;
+
+-- The caller reads a cursor after the function has ended.
+SET ivorysql.compatible_mode = oracle;
+CREATE FUNCTION cm_cursor RETURN sys_refcursor IS
+  c sys_refcursor;
+BEGIN
+  OPEN c FOR SELECT level AS n, cm_check(level + 5) AS m, NVL('', 'null') AS s
+    FROM dual CONNECT BY level <= 3;
+  RETURN c;
+END;
+/
+CREATE VIEW cm_cursor_view AS SELECT cm_cursor() AS c FROM dual;
+SET ivorysql.compatible_mode = pg;
+BEGIN;
+SELECT c AS cursor_name FROM cm_cursor_view \gset
+FETCH 1 FROM :"cursor_name";
+SELECT cm_mode('while the cursor is open');
+FETCH ALL FROM :"cursor_name";
+SELECT cm_mode('after the cursor');
+COMMIT;
+
+-- The functions called are in Oracle mode, too.  A function in PL/pgSQL is compiled
+-- for each of the modes, as the names of types have other meanings.
+SET ivorysql.compatible_mode = oracle;
+CREATE FUNCTION cm_plpgsql() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  d date := '2024-02-03';
+BEGIN
+  INSERT INTO cm_log(line) VALUES (cm_mode('PL/pgSQL') || ', ' ||
+    CASE WHEN pg_typeof(d) = 'pg_catalog.date'::regtype THEN 'date of PostgreSQL' ELSE 'date of Oracle' END);
+  RETURN NEW;
+END $$;
+/
+CREATE TRIGGER cm_plpgsql BEFORE INSERT ON cm_t FOR EACH ROW EXECUTE FUNCTION cm_plpgsql();
+CREATE FUNCTION cm_plisql() RETURNS trigger LANGUAGE plisql AS $$
+BEGIN
+  INSERT INTO cm_t VALUES (NEW.a);
+  RETURN NEW;
+END $$;
+/
+CREATE TABLE cm_outer (a number);
+CREATE TRIGGER cm_plisql BEFORE INSERT ON cm_outer FOR EACH ROW EXECUTE FUNCTION cm_plisql();
+\c -
+TRUNCATE cm_log;
+SET ivorysql.compatible_mode = pg;
+INSERT INTO cm_t VALUES (1);
+INSERT INTO cm_outer VALUES (1);
+INSERT INTO cm_t VALUES (1);
+SET ivorysql.compatible_mode = oracle;
+INSERT INTO cm_t VALUES (1);
+INSERT INTO cm_outer VALUES (1);
+SET ivorysql.compatible_mode = pg;
+INSERT INTO cm_outer VALUES (1);
+INSERT INTO cm_t VALUES (1);
+SELECT line FROM cm_log ORDER BY id;
+
+-- A function that is created in PostgreSQL mode
+CREATE FUNCTION cm_created() RETURNS text LANGUAGE plisql AS $$
+DECLARE
+  d date;
+  n number;
+BEGIN
+  SELECT COUNT(*) INTO n FROM dual;
+  RETURN n || CASE WHEN pg_typeof(d) = 'pg_catalog.date'::regtype THEN ' PostgreSQL' ELSE ' Oracle' END;
+END $$;
+/
+SET ivorysql.compatible_mode = oracle;
+SELECT cm_created() FROM dual;
+
+-- A SET clause doesn't change the mode of PL/iSQL, but the one of PL/pgSQL.
+CREATE FUNCTION cm_clause RETURN varchar2 IS
+BEGIN
+  RETURN cm_mode('SET clause');
+END;
+/
+ALTER FUNCTION cm_clause() SET ivorysql.compatible_mode = pg;
+CREATE FUNCTION cm_clause_pg() RETURNS text LANGUAGE plpgsql
+  SET ivorysql.compatible_mode = pg AS 'BEGIN RETURN cm_mode(''PL/pgSQL''); END';
+/
+CREATE VIEW cm_clause_view AS SELECT cm_clause() AS a, cm_clause_pg() AS b FROM dual;
+SELECT * FROM cm_clause_view;
+SELECT cm_mode('session') FROM dual;
+SET ivorysql.compatible_mode = pg;
+SELECT * FROM cm_clause_view;
+SELECT cm_mode('session');
+
+-- SET in the code: not to PostgreSQL mode, whether the next expression has been
+-- parsed before or not.  Anything else is for the session, if it isn't LOCAL.
+SET ivorysql.compatible_mode = oracle;
+CREATE FUNCTION cm_set(command varchar2, handler boolean) RETURN varchar2 IS
+  r varchar2(100);
+BEGIN
+  IF handler THEN
+    BEGIN
+      EXECUTE IMMEDIATE command;
+      r := cm_mode('done');
+    EXCEPTION
+      WHEN OTHERS THEN r := cm_mode(sqlerrm);
+    END;
+  ELSE
+    EXECUTE IMMEDIATE command;
+    r := cm_mode('done');
+  END IF;
+  RETURN r;
+END;
+/
+CREATE VIEW cm_set_pg AS SELECT cm_set('SET ivorysql.compatible_mode = pg', false) AS r FROM dual;
+CREATE VIEW cm_set_pg_handler AS SELECT cm_set('SET LOCAL ivorysql.compatible_mode = pg', true) AS r FROM dual;
+CREATE VIEW cm_set_oracle AS SELECT cm_set('SET ivorysql.compatible_mode = oracle', false) AS r FROM dual;
+CREATE VIEW cm_set_local AS SELECT cm_set('SET LOCAL ivorysql.compatible_mode = oracle', false) AS r FROM dual;
+SELECT * FROM cm_set_pg;
+SELECT * FROM cm_set_oracle;
+SELECT * FROM cm_set_pg;
+SELECT * FROM cm_set_pg_handler;
+SELECT cm_mode('session') FROM dual;
+SET ivorysql.compatible_mode = pg;
+SELECT * FROM cm_set_pg;
+SELECT * FROM cm_set_pg_handler;
+SELECT cm_mode('session');
+SELECT * FROM cm_set_local;
+SELECT cm_mode('session');
+SELECT * FROM cm_set_oracle;
+SELECT cm_mode('session');
+SET ivorysql.compatible_mode = oracle;
+CREATE PROCEDURE cm_set_last IS
+BEGIN
+  PERFORM set_config('ivorysql.compatible_mode', 'pg', false);
+END;
+/
+CALL cm_set_last();
+CREATE FUNCTION cm_set_first RETURN varchar2 IS
+  r varchar2(100) := set_config('ivorysql.compatible_mode', 'pg', false);
+BEGIN
+  RETURN r;
+END;
+/
+SELECT cm_set_first() FROM dual;
+SELECT cm_mode('session') FROM dual;
+
+DROP VIEW cm_cursor_view, cm_clause_view, cm_set_pg, cm_set_pg_handler, cm_set_oracle, cm_set_local;
+DROP TABLE cm_t, cm_c, cm_a, cm_outer, cm_log;
+DROP PROCEDURE cm_set_last();
+DROP FUNCTION cm_check(number), cm_autonomous(number), cm_cursor(), cm_plpgsql(), cm_plisql(),
+  cm_created(), cm_clause(), cm_clause_pg(), cm_set(varchar2, boolean), cm_set_first(), cm_mode(text);

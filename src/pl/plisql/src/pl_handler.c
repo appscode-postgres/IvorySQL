@@ -31,6 +31,7 @@
 #include "utils/builtins.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_compatible.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
 #include "utils/varlena.h"
@@ -826,6 +827,13 @@ plisql_call_handler(PG_FUNCTION_ARGS)
 		!castNode(CallContext, fcinfo->context)->atomic;
 
 	/*
+	 * The caller can be in PostgreSQL mode.  A procedure that can end the
+	 * transaction can't be called there.
+	 */
+	if (compatible_db != ORA_PARSER && save_nestlevel < 0 && !nonatomic)
+		save_nestlevel = enter_oracle_mode();
+
+	/*
 	 * Connect to SPI manager
 	 */
 	SPI_connect_ext(SPI_OPT_ORA_NAMES | (nonatomic ? SPI_OPT_NONATOMIC : 0));
@@ -1328,6 +1336,10 @@ plisql_test_compile(void *arg)
 		fake_fcinfo->context = (Node *) &etrigdata;
 		save_nestlevel = BeginTriggerBody(test->funcoid);
 	}
+
+	/* Calls can use what is compiled here, and they are in Oracle mode. */
+	if (save_nestlevel < 0)
+		save_nestlevel = enter_oracle_mode();
 
 	PG_TRY();
 	{

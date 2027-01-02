@@ -29,6 +29,7 @@
 #include "common/hashfn.h"
 #include "funcapi.h"
 #include "utils/funccache.h"
+#include "utils/guc.h"
 #include "utils/hsearch.h"
 #include "utils/syscache.h"
 
@@ -289,6 +290,9 @@ compute_function_hashkey(FunctionCallInfo fcinfo,
 	/* get input collation, if known */
 	hashkey->inputCollation = fcinfo->fncollation;
 
+	/* get the mode whose types and syntax the function uses */
+	hashkey->dialect = compatible_db;
+
 	/*
 	 * We include only input arguments in the hash key, since output argument
 	 * types can be deduced from those, and it would require extra cycles to
@@ -527,8 +531,13 @@ cached_function_compile(FunctionCallInfo fcinfo,
 
 	/*
 	 * Do we already have a cache entry for the current FmgrInfo?  If not, try
-	 * to find one in the hash table.
+	 * to find one in the hash table.  An FmgrInfo that lives longer than a
+	 * statement can have an entry for the other ivorysql.compatible_mode.
 	 */
+	if (function && function->fn_hashkey &&
+		function->fn_hashkey->dialect != compatible_db)
+		function = NULL;
+
 recheck:
 	if (!function)
 	{

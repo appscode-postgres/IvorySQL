@@ -35,6 +35,7 @@
 #include "c.h"
 #include "utils/memutils.h"
 #include "utils/catcache.h"
+#include "utils/ora_compatible.h"
 #include "utils/packagecache.h"
 #include "utils/hsearch.h"
 #include "utils/syscache.h"
@@ -708,7 +709,10 @@ set_pkginfo_from_funcexpr(FuncExpr *expr)
 		ParseState *pstate;
 		FuncCall	 *fn;
 		FuncExpr	 *funcexpr;
+		int			nestlevel;
 
+		/* only Oracle mode looks for the name in packages */
+		nestlevel = enter_oracle_mode();
 		fn = makeNode(FuncCall);
 		pstate = make_parsestate(NULL);
 		if (expr->funcretset)
@@ -748,6 +752,7 @@ set_pkginfo_from_funcexpr(FuncExpr *expr)
 		pfree(fn);
 		pfree(pstate);
 		pfree(funcexpr);
+		leave_oracle_mode(nestlevel);
 	}
 	return;
 }
@@ -775,7 +780,9 @@ set_pkgtype_from_funcexpr(FuncExpr *expr)
 		Oid			funcrettype;
 		TupleDesc	tupdesc;
 		char		f_kind = get_func_prokind(expr->funcid);
+		int			nestlevel;
 
+		nestlevel = enter_oracle_mode();
 		fn = makeNode(FuncCall);
 		pstate = make_parsestate(NULL);
 		if (expr->funcretset)
@@ -819,6 +826,7 @@ set_pkgtype_from_funcexpr(FuncExpr *expr)
 		pfree(funcexpr);
 		pfree(func_name);
 		pfree(chema_name);
+		leave_oracle_mode(nestlevel);
 	}
 	return;
 }
