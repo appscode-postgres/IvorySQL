@@ -640,6 +640,21 @@ ProcedureCreate(const char *procedureName,
 				Node	   *oldDef = (Node *) lfirst(oldlc);
 				Node	   *newDef = (Node *) lfirst(newlc);
 
+				/* arguments without a default, in Oracle mode */
+				if (IsA(oldDef, NonDefValNode))
+				{
+					newlc = lnext(parameterDefaults, newlc);
+					continue;
+				}
+				if (IsA(newDef, NonDefValNode))
+					ereport(ERROR,
+							(errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
+							 errmsg("cannot remove parameter defaults from existing function"),
+					/* translator: first %s is DROP FUNCTION or DROP PROCEDURE */
+							 errhint("Use %s %s first.",
+									 dropcmd,
+									 format_procedure(oldproc->oid))));
+
 				if (exprType(oldDef) != exprType(newDef))
 					ereport(ERROR,
 							(errcode(ERRCODE_INVALID_FUNCTION_DEFINITION),
