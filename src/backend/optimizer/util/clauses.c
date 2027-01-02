@@ -1036,6 +1036,17 @@ max_parallel_hazard_walker(Node *node, max_parallel_hazard_context *context)
 	}
 
 	/*
+	 * A worker has neither the variables of a package nor the functions of a
+	 * block or of a WITH clause.  Functions in pg_proc are checked above.
+	 */
+	else if (IsA(node, FuncExpr) &&
+			 !FUNC_EXPR_FROM_PG_PROC(((FuncExpr *) node)->function_from))
+	{
+		if (max_parallel_hazard_test(PROPARALLEL_UNSAFE, context))
+			return true;
+	}
+
+	/*
 	 * Treat window functions as parallel-restricted because we aren't sure
 	 * whether the input row ordering is fully deterministic, and the output
 	 * of window functions might vary across workers if not.  (In some cases,
@@ -6169,6 +6180,7 @@ inline_function(Oid funcid, Oid result_type, int32 result_typmod,
 		querytree->hasTargetSRFs ||
 		querytree->hasSubLinks ||
 		querytree->cteList ||
+		querytree->withFuncDefs ||
 		querytree->rtable ||
 		querytree->jointree->fromlist ||
 		querytree->jointree->quals ||
@@ -6883,7 +6895,8 @@ inline_sql_function_in_from(PlannerInfo *root,
 	 * The single command must be a plain SELECT.
 	 */
 	if (!IsA(querytree, Query) ||
-		querytree->commandType != CMD_SELECT)
+		querytree->commandType != CMD_SELECT ||
+		querytree->withFuncDefs != NIL)
 		return NULL;
 
 	/*

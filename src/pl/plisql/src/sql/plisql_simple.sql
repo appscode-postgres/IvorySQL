@@ -113,6 +113,47 @@ select simplecaller();
 
 select simplecaller();
 
+-- The same in PL/iSQL
+
+drop function simplesql();
+
+create function simplesql() returns int language sql
+as $$select 2 + 2$$;
+/
+
+create function simplecaller2() returns int language plisql
+as $$
+declare x int;
+begin
+  x := simplesql();
+  return x;
+end$$;
+/
+
+create function simplecaller3() returns int language plisql
+as $$
+declare x int;
+begin
+  select simplesql() into x;
+  return x;
+end$$;
+/
+
+select simplecaller2(), simplecaller3();
+
+drop function simplesql();
+
+create function simplesql() returns setof int language sql
+as $$select 22 + 22$$;
+/
+
+select simplecaller2(), simplecaller3();
+
+select simplecaller2(), simplecaller3();
+
+drop function simplecaller2();
+drop function simplecaller3();
+
 -- Check handling of simple expression in a scrollable cursor (bug #18859)
 
 do $$

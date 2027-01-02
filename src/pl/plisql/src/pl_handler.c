@@ -450,7 +450,8 @@ buildWithFuncContainer(EState *estate)
 	int				i;
 	ListCell	   *lc;
 
-	Assert(pstmt->withFuncDefs != NIL);
+	if (pstmt->withFuncDefs == NIL)
+		elog(ERROR, "statement has no functions in its WITH clause");
 
 	nfuncs = list_length(pstmt->withFuncDefs);
 

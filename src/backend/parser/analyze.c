@@ -292,6 +292,18 @@ parse_sub_analyze(Node *parseTree, ParseState *parentParseState,
 
 	query = transformStmt(pstate, parseTree);
 
+	/*
+	 * The executor finds the functions of a WITH clause in the statement, not
+	 * in one of its subqueries.
+	 */
+	if (query->withFuncDefs != NIL)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("functions and procedures in the WITH clause of a subquery are not supported"),
+				 errhint("Move them to the WITH clause at the beginning of the statement."),
+				 parser_errposition(pstate,
+									linitial_node(InlineFunctionDef, query->withFuncDefs)->location)));
+
 	free_parsestate(pstate);
 
 	return query;
@@ -900,6 +912,22 @@ transformInsertStmt(ParseState *pstate, InsertStmt *stmt)
 		if (!IsA(selectQuery, Query) ||
 			selectQuery->commandType != CMD_SELECT)
 			elog(ERROR, "unexpected non-SELECT command in INSERT ... SELECT");
+
+		/*
+		 * INSERT INTO t WITH FUNCTION ... SELECT: the functions belong to the
+		 * statement, where the executor looks for them.
+		 */
+		if (selectQuery->withFuncDefs != NIL)
+		{
+			if (pstate->p_with_func_list != NIL)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("functions and procedures in two WITH clauses of an INSERT statement are not supported"),
+						 parser_errposition(pstate,
+											linitial_node(InlineFunctionDef, selectQuery->withFuncDefs)->location)));
+			qry->withFuncDefs = selectQuery->withFuncDefs;
+			selectQuery->withFuncDefs = NIL;
+		}
 
 		/*
 		 * Make the source be a subquery in the INSERT's rangetable, and add
