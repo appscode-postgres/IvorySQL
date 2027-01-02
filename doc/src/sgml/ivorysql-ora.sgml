@@ -2276,6 +2276,54 @@ SYS_CONTEXT(<replaceable>namespace</replaceable>, <replaceable>attribute</replac
   </variablelist>
  </sect2>
 
+ <sect2 id="ivorysql-ora-code-mode">
+  <title>Functions Called in PostgreSQL Mode</title>
+
+  <para>
+   <varname>ivorysql.compatible_mode</varname> belongs to a session.  Processes
+   without a client are in <productname>PostgreSQL</productname> mode, as sessions of
+   the <productname>PostgreSQL</productname> port are: the workers of logical
+   replication, autovacuum and background workers of extensions.  Only the jobs of
+   <literal>DBMS_SCHEDULER</literal> run in Oracle mode.
+  </para>
+
+  <para>
+   Triggers, functions and packages in <application>PL/iSQL</application> always run
+   in Oracle mode.  So they work in a trigger, constraint, default value, generated
+   column, index or view that is used in <productname>PostgreSQL</productname> mode,
+   for example on a subscriber.  (A statement in this mode can't call such a function
+   itself, and anonymous blocks in <application>PL/iSQL</application> also need
+   Oracle mode.)  Afterwards the caller is in its own mode again, after errors as
+   well.
+  </para>
+
+  <para>
+   A <literal>SET</literal> clause for <varname>ivorysql.compatible_mode</varname> has
+   no effect on a routine in <application>PL/iSQL</application>.  The code can't
+   change the mode of the session to <productname>PostgreSQL</productname> mode
+   either: the statement that does it raises an error.  <command>SET</command> without
+   <literal>LOCAL</literal> can change the mode of a caller in
+   <productname>PostgreSQL</productname> mode to Oracle mode, as it is for the whole
+   session.
+  </para>
+
+  <para>
+   Functions in <acronym>SQL</acronym> and <application>PL/pgSQL</application> run in
+   the mode of their caller, as they can be written for both.  A caller in
+   <application>PL/iSQL</application> is in Oracle mode.  So if a statement in
+   <application>PL/iSQL</application> fires a trigger in
+   <application>PL/pgSQL</application>, this runs in Oracle mode even if the session is
+   in <productname>PostgreSQL</productname> mode.  If such a function
+   needs Oracle mode, for example for <literal>NUMBER</literal>,
+   <literal>NVL</literal> or <literal>dual</literal>, give it this mode.  Otherwise
+   it raises an error in <productname>PostgreSQL</productname> mode, and if that is in
+   the worker of a subscription, replication stops:
+<programlisting>
+ALTER FUNCTION next_number(NUMBER) SET ivorysql.compatible_mode = oracle;
+</programlisting>
+  </para>
+ </sect2>
+
  <sect2 id="ivorysql-ora-system-triggers">
   <title>Triggers on Schemas and Databases</title>
 

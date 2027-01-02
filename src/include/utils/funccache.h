@@ -81,6 +81,12 @@ typedef struct CachedFunctionHashKey
 	 */
 	Oid			inputCollation;
 
+	/*
+	 * ivorysql.compatible_mode decides what the names of types mean and how
+	 * statements are parsed, and a session can call a function in both modes.
+	 */
+	int			dialect;
+
 	/* Number of arguments (counting input arguments only, ie pronargs) */
 	int			nargs;
 

@@ -678,12 +678,9 @@ DROP PROCEDURE transaction_definer;
 DROP TABLE test_definer_xact;
 DROP ROLE regress_transaction_caller;
 
--- Test that transaction control in a security-definer procedure is safe even
--- when the procedure body switches ivorysql.compatible_mode before COMMIT.
--- compatible_db is a GUC and can be changed by EXECUTE 'SET ...' inside the
--- procedure, so exec_transaction must restore the outer user based on the
--- security context flag alone rather than the mutable compatible_db.  Before
--- the fix this crashed the backend at the COMMIT statement.
+-- Test that a security-definer procedure can't switch ivorysql.compatible_mode
+-- before COMMIT: the statement that does it raises an error, so nothing is
+-- committed, and the role and the mode of the caller are restored.
 CREATE ROLE regress_transaction_mode_switcher;
 CREATE TABLE test_definer_mode_xact (event text, effective_user name);
 
@@ -704,7 +701,7 @@ REVOKE EXECUTE ON PROCEDURE transaction_definer_mode_switch FROM PUBLIC;
 GRANT EXECUTE ON PROCEDURE transaction_definer_mode_switch TO regress_transaction_mode_switcher;
 SET ROLE regress_transaction_mode_switcher;
 CALL transaction_definer_mode_switch();
-SET ivorysql.compatible_mode = oracle;
+SHOW ivorysql.compatible_mode;
 SELECT current_user = 'regress_transaction_mode_switcher'::name AS caller_restored;
 RESET ROLE;
 SELECT count(*) FROM test_definer_mode_xact;

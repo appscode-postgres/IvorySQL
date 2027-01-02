@@ -248,4 +248,37 @@ assign_compatible_mode(int newval, void *extra)
 		}
 	}
 }
+
+/*
+ * PL/iSQL code and packages are always in the language of Oracle mode, while the
+ * mode belongs to the session.  They can also be called in PostgreSQL mode by a
+ * trigger, a constraint, an index, a default value or a view.  That is the case in
+ * every process without a client, such as those of logical replication and
+ * autovacuum, as well as in a session of the PostgreSQL port.
+ *
+ * So switch to Oracle mode as long as this code runs.  Returns what
+ * leave_oracle_mode needs; after an error, the end of the transaction or
+ * subtransaction restores the mode.
+ */
+int
+enter_oracle_mode(void)
+{
+	int			nestlevel;
+
+	if (compatible_db == ORA_PARSER)
+		return -1;
+
+	nestlevel = NewGUCNestLevel();
+	(void) set_config_option("ivorysql.compatible_mode", "oracle",
+							 PGC_USERSET, PGC_S_SESSION,
+							 GUC_ACTION_SAVE, true, 0, false);
+	return nestlevel;
+}
+
+void
+leave_oracle_mode(int nestlevel)
+{
+	if (nestlevel > 0)
+		AtEOXact_GUC(true, nestlevel);
+}
 #endif

@@ -1777,6 +1777,9 @@ typedef struct PLiSQL_execstate
 	 */
 	bool		compile_only;
 
+	/* Has it begun in Oracle mode?  Only DO can run a block in the other one. */
+	bool		oracle_mode;
+
 	/*
 	 * If func is nested in another routine: the activation of that routine
 	 * whose variables func sees.  With recursion this need not be the latest
