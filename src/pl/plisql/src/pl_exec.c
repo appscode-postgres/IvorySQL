@@ -6714,6 +6714,10 @@ plisql_leave_routine(const PLiSQL_routine_state *caller, bool failed)
 	PLiSQL_routine_state routine = plisql_routine_state;
 
 	plisql_routine_state = *caller;
+
+	/* COMMIT can have changed the levels */
+	if (caller->estate != NULL && !caller->estate->func->fn_is_autonomous)
+		plisql_routine_state.chain_level = caller->estate->chain_level;
 	if (failed && routine.estate != caller->estate)
 		plisql_abort_savepoints(caller->estate, routine.chain_level);
 	if (failed && routine.sql_running && !caller->sql_running)
@@ -12147,6 +12151,7 @@ exec_transaction(bool is_commit, bool chain)
 	restore_user = (save_sec_context & SECURITY_LOCAL_USERID_CHANGE) != 0;
 
 	keep_open_cursors();
+	KeepClientPortals();
 
 	if (restore_user)
 		SetUserIdAndSecContext(GetOuterUserId(), 0);

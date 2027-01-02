@@ -293,10 +293,20 @@ static bool currentCommandIdUsed;
  * subtransaction for each statement, see FinishStatement().
  */
 bool		ora_statement_rollback = false;
+
+/* Can a routine end the transaction block of the client that calls it? */
+bool		ora_commit_in_transaction = true;
+
 static bool rollbackStatements = false;
 
 /* Is the statement level as it was when it began? */
 static bool statementIsNew = false;
+
+/*
+ * Nesting level in which the client's CALL or DO command runs.  Those up to
+ * here are savepoints of the client, and its statement level, if there is one.
+ */
+static int	clientLevel = 1;
 
 /* A savepoint that a routine has set while a statement was running */
 typedef struct StatementSavepoint
@@ -2294,6 +2304,7 @@ StartTransaction(void)
 	s->state = TRANS_START;
 	s->fullTransactionId = InvalidFullTransactionId;	/* until assigned */
 	rollbackStatements = false; /* until BEGIN is done */
+	clientLevel = 1;
 
 	/* Determine if statements are logged in this transaction */
 	xact_is_sampled = log_xact_sample_rate != 0 &&
@@ -6310,6 +6321,100 @@ FinishStatement(void)
 		MemoryContextSwitchTo(oldcontext);
 }
 
+/* ----------------------------------------------------------------
+ *			routines that end the transaction of the client
+ *
+ * In Oracle, COMMIT and ROLLBACK in a routine end the transaction that the
+ * client is in, and everything after that belongs to the next one.  So if the
+ * client has begun a transaction block, its savepoints and the block end, and a
+ * new block begins.  The same holds for an implicit transaction block, that is,
+ * several statements in one query, or a pipeline.
+ * ----------------------------------------------------------------
+ */
+
+/* The client has sent a command that can end the transaction */
+void
+SetClientLevel(void)
+{
+	clientLevel = GetCurrentTransactionNestLevel();
+}
+
+int
+GetClientLevel(void)
+{
+	return clientLevel;
+}
+
+SubTransactionId
+GetClientSubTransactionId(void)
+{
+	TransactionState s = CurrentTransactionState;
+
+	while (s->nestingLevel > clientLevel)
+		s = s->parent;
+	return s->subTransactionId;
+}
+
+ClientBlock
+GetClientBlock(void)
+{
+	if (InClientTransactionBlock())
+		return CLIENT_BLOCK_EXPLICIT;
+	if (CurrentTransactionState->blockState == TBLOCK_IMPLICIT_INPROGRESS)
+		return CLIENT_BLOCK_IMPLICIT;
+	return CLIENT_BLOCK_NONE;
+}
+
+/*
+ * End the transaction.  All subtransactions must have ended before.
+ */
+void
+EndClientBlock(ClientBlock block, bool commit)
+{
+	Assert(!IsSubTransaction());
+
+	if (block == CLIENT_BLOCK_EXPLICIT)
+	{
+		if (commit)
+			EndTransactionBlock(false);
+		else
+			UserAbortTransactionBlock(false);
+	}
+	else
+	{
+		EndImplicitTransactionBlock();
+		if (!commit)
+		{
+			AbortCurrentTransaction();
+			return;
+		}
+	}
+	CommitTransactionCommand();
+}
+
+/*
+ * The next transaction has started.  Begin the same kind of block in it, where
+ * the command of the client goes on.
+ */
+void
+RestartClientBlock(ClientBlock block)
+{
+	if (block == CLIENT_BLOCK_IMPLICIT)
+		BeginImplicitTransactionBlock();
+	else if (block == CLIENT_BLOCK_EXPLICIT)
+	{
+		BeginTransactionBlock();
+		CommitTransactionCommand();
+		if (rollbackStatements)
+		{
+			BeginStatement();
+			statementIsNew = false;
+			MoveActivePortals();
+		}
+	}
+	clientLevel = GetCurrentTransactionNestLevel();
+}
+
 /*
  * Commit the innermost levels if nobody can roll back to them, because the names
  * of their savepoints have been used again.  See also AcceptInnerSavepoints().
@@ -7797,6 +7902,7 @@ AtSuspend_Xact(void)
 	SET_ASIDE(keepingSubTransactionWork);
 	SET_ASIDE(rollbackStatements);
 	SET_ASIDE(statementIsNew);
+	SET_ASIDE(clientLevel);
 }
 
 /*

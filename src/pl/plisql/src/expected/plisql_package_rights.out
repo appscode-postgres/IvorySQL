@@ -281,8 +281,6 @@ NOTICE:  now as regress_pr_joe
 CALL pr_app.pk.tx_loop();
 BEGIN;
 CALL pr_app.pk.tx();
-ERROR:  invalid transaction termination
-CONTEXT:  PL/iSQL function pr_app.pk.tx line 37 at COMMIT
 ROLLBACK;
 SELECT current_user FROM dual;
   current_user  
@@ -630,7 +628,8 @@ SELECT t FROM log ORDER BY id;
  loop 10 REGRESS_PR_JOE,regress_pr_app,regress_pr_joe
  loop 20 REGRESS_PR_JOE,regress_pr_app,regress_pr_joe
  loop 30 REGRESS_PR_JOE,regress_pr_app,regress_pr_joe
-(13 rows)
+ tx1 regress_pr_app
+(14 rows)
 
 -- clean up
 RESET SESSION AUTHORIZATION;

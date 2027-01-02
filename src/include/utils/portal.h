@@ -281,6 +281,8 @@ extern void DropQueryEnvPortals(QueryEnvironment *queryEnv);
 extern void PortalHashTableDeleteAll(void);
 extern bool ThereAreNoReadyPortals(void);
 extern void HoldPinnedPortals(void);
+extern void KeepClientPortals(void);
+extern void MoveActivePortals(void);
 extern void HoldMarkedPortals(void);
 extern void AdoptKeptPortals(void);
 extern void HoldSubXactPortals(SubTransactionId subid,

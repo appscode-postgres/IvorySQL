@@ -968,15 +968,15 @@ CREATE PROCEDURE sr_commit AS BEGIN sr_ins(3); COMMIT; END;
 /
 BEGIN;
 CALL sr_commit();
-ERROR:  invalid transaction termination
 SELECT sr_rows();
  sr_rows 
 ---------
- 1,2
+ 1,2,3
 (1 row)
 
 COMMIT;
 CALL sr_commit();
+ERROR:  duplicate key value violates unique constraint "sr_pkey"
 SELECT sr_rows();
  sr_rows 
 ---------

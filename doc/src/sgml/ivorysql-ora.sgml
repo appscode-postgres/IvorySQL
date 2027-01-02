@@ -1623,6 +1623,95 @@ COMMIT;                                                       -- both succeed
   </para>
  </sect2>
 
+ <sect2 id="ivorysql-ora-commit-in-transaction">
+  <title>COMMIT and ROLLBACK in Routines</title>
+
+  <indexterm>
+   <primary><varname>ivorysql.commit_in_transaction</varname> configuration parameter</primary>
+  </indexterm>
+
+  <para>
+   As in <productname>Oracle</productname>, <command>COMMIT</command> and
+   <command>ROLLBACK</command> in a <application>PL/iSQL</application> procedure
+   or block also work if the client has begun a transaction before it sends the
+   <command>CALL</command> command or the block.  Many client programs do that,
+   for example if they have switched off <quote>autocommit</quote>.  The routine
+   ends the transaction of the client, and a new one begins at once:
+<programlisting>
+CREATE PROCEDURE p IS
+BEGIN
+  INSERT INTO t VALUES (2);
+  COMMIT;                     -- 1 and 2 are permanent
+  INSERT INTO t VALUES (3);
+END;
+/
+BEGIN;
+INSERT INTO t VALUES (1);
+CALL p();                     -- the client is still in a transaction
+ROLLBACK;                     -- only 3 is undone
+</programlisting>
+   So the client has to end the transaction in any case.  What the routine ends
+   is the whole transaction:
+   <itemizedlist>
+    <listitem>
+     <para>
+      <command>COMMIT</command> makes permanent what the client has done before
+      the call, and <command>ROLLBACK</command> undoes it.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      The savepoints of the client are gone.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      The new transaction has the isolation level and access mode that the
+      session has by default, whatever <command>BEGIN</command> or <command>SET
+      TRANSACTION</command> have said for the former one.  <command>SET
+      LOCAL</command> ends, too.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      If the routine fails afterwards, what it has committed stays.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      The client can go on reading from queries that it has not read completely,
+      and from cursors.  The server stores the remaining rows for that.  If a
+      query has <literal>FOR UPDATE</literal> or <literal>FOR SHARE</literal>,
+      the next <command>FETCH</command> raises an error.
+     </para>
+    </listitem>
+   </itemizedlist>
+  </para>
+
+  <para>
+   The same holds if the client has not sent <command>BEGIN</command>, but several
+   statements in one message, or several commands in a pipeline before
+   <literal>Sync</literal>.  In <productname>PostgreSQL</productname>, these
+   belong to one transaction, and an error undoes all of them.  But if one of
+   them calls a routine that commits, this also commits <emphasis>all statements
+   before it</emphasis> in the message or pipeline.  If a later one fails, only
+   those after the <command>COMMIT</command> are undone.  And a routine with
+   <command>ROLLBACK</command> undoes the statements before it, although the
+   client was told that they were successful.  Clients that don't want this should
+   send the call in a message of its own, or <literal>Sync</literal> before it.
+  </para>
+
+  <para>
+   If <varname>ivorysql.commit_in_transaction</varname> is set to
+   <literal>off</literal>, <command>COMMIT</command> and
+   <command>ROLLBACK</command> raise an error in all these cases, as in
+   <productname>PostgreSQL</productname>.  The default is <literal>on</literal>.
+   The parameter only has an effect in Oracle mode.  Routines in other languages,
+   such as <application>PL/pgSQL</application>, always raise the error if the
+   client calls them in a transaction block.
+  </para>
+ </sect2>
+
  <sect2 id="ivorysql-ora-statement-rollback">
   <title>Errors in a Transaction</title>
 

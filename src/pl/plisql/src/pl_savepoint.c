@@ -124,6 +124,9 @@ bool		plisql_savepoints_left = false;
 /* The blocks to begin again after COMMIT or ROLLBACK, outermost first */
 static PLiSQL_subxact *ended_blocks = NULL;
 
+/* The level that the client's command was in before that */
+static int	ended_client_level = 1;
+
 /* Level of the subtransaction in which a cursor was opened last, or 0 */
 static int	opened_cursor_level = 0;
 
@@ -917,7 +920,7 @@ can_renew_subxacts(void)
 			return false;
 		level--;
 	}
-	return level == 1;
+	return level == GetClientLevel();
 }
 
 static void
@@ -938,8 +941,9 @@ end_subxacts(void)
 	}
 	subxact_stack = NULL;
 
-	while (GetCurrentTransactionNestLevel() > 1)
+	while (GetCurrentTransactionNestLevel() > GetClientLevel())
 		ReleaseCurrentSubTransaction();
+	ended_client_level = GetClientLevel();
 }
 
 static void
@@ -957,6 +961,15 @@ renew_subxacts(void)
 	oldids = palloc_array(SubTransactionId, n);
 	newids = palloc_array(SubTransactionId, n);
 	GetUserIdAndSecContext(&save_userid, &save_sec_context);
+
+	/* The savepoints of the client are gone */
+	for (PLiSQL_execstate *e = plisql_routine_state.estate; e != NULL; e = e->caller)
+	{
+		if (e->chain_level == ended_client_level)
+			e->chain_level = GetClientLevel();
+	}
+	if (plisql_routine_state.chain_level == ended_client_level)
+		plisql_routine_state.chain_level = GetClientLevel();
 
 	n = 0;
 	while (ended_blocks != NULL)
