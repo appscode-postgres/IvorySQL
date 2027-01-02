@@ -115,6 +115,7 @@
 #include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/ora_nls.h"
 #include "utils/partcache.h"
 #include "utils/relcache.h"
 #include "utils/ruleutils.h"
@@ -5836,6 +5837,7 @@ ATRewriteCatalogs(List **wqueue, LOCKMODE lockmode,
 			AlteredTableInfo *tab = (AlteredTableInfo *) lfirst(ltab);
 			List	   *subcmds = tab->subcmds[pass];
 			ListCell   *lcmd;
+			int			nestlevel = 0;
 
 			if (subcmds == NIL)
 				continue;
@@ -5847,10 +5849,17 @@ ATRewriteCatalogs(List **wqueue, LOCKMODE lockmode,
 			 */
 			tab->rel = relation_open(tab->relid, NoLock);
 
+			/* ATPostAlterTypeParse has only parsed the text of these */
+			if (pass == AT_PASS_OLD_CONSTR)
+				nestlevel = ora_begin_exact_text();
+
 			foreach(lcmd, subcmds)
 				ATExecCmd(wqueue, tab,
 						  lfirst_node(AlterTableCmd, lcmd),
 						  lockmode, pass, context);
+
+			if (pass == AT_PASS_OLD_CONSTR)
+				AtEOXact_GUC(false, nestlevel);
 
 			/*
 			 * For ADD PRIMARY KEY without USING INDEX, queue any required NOT
@@ -17909,8 +17918,13 @@ RememberConstraintForRebuilding(Oid conoid, AlteredTableInfo *tab)
 	if (!list_member_oid(tab->changedConstraintOids, conoid))
 	{
 		/* OK, capture the constraint's existing definition string */
-		char	   *defstring = pg_get_constraintdef_command(conoid);
+		char	   *defstring;
+		int			nestlevel;
 		Oid			indoid;
+
+		nestlevel = ora_begin_exact_text();
+		defstring = pg_get_constraintdef_command(conoid);
+		AtEOXact_GUC(false, nestlevel);
 
 		/*
 		 * It is critical to create not-null constraints ahead of primary key
@@ -17981,7 +17995,12 @@ RememberIndexForRebuilding(Oid indoid, AlteredTableInfo *tab)
 		else
 		{
 			/* OK, capture the index's existing definition string */
-			char	   *defstring = pg_get_indexdef_string(indoid);
+			char	   *defstring;
+			int			nestlevel;
+
+			nestlevel = ora_begin_exact_text();
+			defstring = pg_get_indexdef_string(indoid);
+			AtEOXact_GUC(false, nestlevel);
 
 			tab->changedIndexOids = lappend_oid(tab->changedIndexOids,
 												indoid);
@@ -18016,9 +18035,14 @@ RememberStatisticsForRebuilding(Oid stxoid, AlteredTableInfo *tab)
 	if (!list_member_oid(tab->changedStatisticsOids, stxoid))
 	{
 		/* OK, capture the statistics object's existing definition string */
-		char	   *defstring = pg_get_statisticsobjdef_string(stxoid);
+		char	   *defstring;
+		int			nestlevel;
 		HeapTuple	tup;
 		Form_pg_statistic_ext statext;
+
+		nestlevel = ora_begin_exact_text();
+		defstring = pg_get_statisticsobjdef_string(stxoid);
+		AtEOXact_GUC(false, nestlevel);
 
 		tup = SearchSysCache1(STATEXTOID, ObjectIdGetDatum(stxoid));
 
@@ -18249,6 +18273,9 @@ ATPostAlterTypeParse(Oid oldId, Oid oldRelId, Oid refRelId, Oid ownerId,
 	List	   *querytree_list;
 	ListCell   *list_item;
 	Relation	rel;
+	int			nestlevel;
+
+	nestlevel = ora_begin_exact_text();
 
 	/*
 	 * We expect that we will get only ALTER TABLE and CREATE INDEX
@@ -18447,6 +18474,7 @@ ATPostAlterTypeParse(Oid oldId, Oid oldRelId, Oid refRelId, Oid ownerId,
 	}
 
 	relation_close(rel, NoLock);
+	AtEOXact_GUC(false, nestlevel);
 }
 
 /*

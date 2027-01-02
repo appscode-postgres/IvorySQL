@@ -290,6 +290,7 @@ typedef enum
 extern PGDLLIMPORT int iso_datetime_io;
 
 extern void ora_set_iso_datetime_io(IsoDatetimeIO value);
+extern int	ora_begin_exact_text(void);
 extern Timestamp ora_iso_timestamp_in(const char *str, Oid type);
 extern char *ora_iso_timestamp_out(Timestamp timestamp, Oid type);
 extern Datum ora_nls_io_call(FunctionCallInfo fcinfo, PGFunction function);

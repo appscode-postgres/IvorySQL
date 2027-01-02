@@ -61,6 +61,7 @@
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/ora_compatible.h"
+#include "utils/ora_nls.h"
 #include "utils/rel.h"
 #include "utils/rls.h"
 #include "utils/ruleutils.h"
@@ -1935,6 +1936,7 @@ RI_PartitionRemove_Check(Trigger *trigger, Relation fk_rel, Relation pk_rel)
 	const char *sep;
 	const char *fk_only;
 	int			save_nestlevel;
+	int			exact_nestlevel;
 	char		workmembuf[32];
 	int			spi_result;
 	SPIPlanPtr	qplan;
@@ -2009,7 +2011,9 @@ RI_PartitionRemove_Check(Trigger *trigger, Relation fk_rel, Relation pk_rel)
 	 * the default partition and there's no other partition, because the
 	 * partition constraint is the empty string in that case.)
 	 */
+	exact_nestlevel = ora_begin_exact_text();
 	constraintDef = pg_get_partconstrdef_string(RelationGetRelid(pk_rel), "pk");
+	AtEOXact_GUC(false, exact_nestlevel);
 	if (constraintDef && constraintDef[0] != '\0')
 		appendStringInfo(&querybuf, ") WHERE %s AND (",
 						 constraintDef);
@@ -2065,6 +2069,7 @@ RI_PartitionRemove_Check(Trigger *trigger, Relation fk_rel, Relation pk_rel)
 	 * Generate the plan.  We don't need to cache it, and there are no
 	 * arguments to the plan.
 	 */
+	exact_nestlevel = ora_begin_exact_text();
 	qplan = SPI_prepare(querybuf.data, 0, NULL);
 
 	if (qplan == NULL)
@@ -2083,6 +2088,7 @@ RI_PartitionRemove_Check(Trigger *trigger, Relation fk_rel, Relation pk_rel)
 									  GetLatestSnapshot(),
 									  InvalidSnapshot,
 									  true, false, 1);
+	AtEOXact_GUC(false, exact_nestlevel);
 
 	/* Check result */
 	if (spi_result != SPI_OK_SELECT)
