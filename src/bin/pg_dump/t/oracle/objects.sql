@@ -716,6 +716,24 @@ INSERT INTO ling VALUES (3, 'azur', 'azur', 'azur');
 CREATE INDEX ling_v ON ling (NLSSORT(v, 'NLS_SORT=GERMAN'));
 CREATE INDEX ling_c ON ling (NLSSORT(c, 'NLS_SORT=XSPANISH_CI'));
 CREATE INDEX ling_n ON ling (NLSSORT(n, 'NLS_SORT=FRENCH_AI'), id);
+-- A type with the name of one in the schema sys.  What was made before it, or
+-- with the name of the schema, has that in sys.
+CREATE TABLE sl_lists (id number, s ora_name_list_t);
+INSERT INTO sl_lists VALUES (1, ora_name_list_t('a', 'b'));
+CREATE VIEW sl_before AS SELECT id, s, ora_name_list_t('c') AS c FROM sl_lists;
+CREATE FUNCTION sl_first(l ora_name_list_t) RETURN varchar2 IS BEGIN RETURN l(1); END;
+/
+CREATE TYPE ora_name_list_t AS TABLE OF number(5,1);
+ALTER TABLE sl_lists ADD o ora_name_list_t;
+ALTER TABLE sl_lists ADD t varchar2(30) DEFAULT CAST(sys.ora_name_list_t('d') AS varchar2);
+INSERT INTO sl_lists (id, s, o) VALUES (2, sys.ora_name_list_t('e'), ora_name_list_t(1.5, 2));
+CREATE VIEW sl_after AS SELECT id, o, ora_name_list_t(7.25) AS n, sys.ora_name_list_t('f') AS f FROM sl_lists;
+CREATE FUNCTION sl_sum(l ora_name_list_t) RETURN number IS
+  c ora_name_list_t := l; n sys.ora_name_list_t := sys.ora_name_list_t('g');
+BEGIN
+  RETURN c(1) + c(2) + n.COUNT;
+END;
+/
 
 -- Global temporary tables; their rows are never dumped
 CREATE GLOBAL TEMPORARY TABLE gt_del (

@@ -162,6 +162,7 @@ ORA_REGRESS = \
 	dbms_utility \
 	dbms_utility_more \
 	ora_dbms_output \
+	ora_sys_collections \
 	ora_ascii \
 	ora_chr \
 	ora_stragg \
