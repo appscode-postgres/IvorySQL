@@ -102,7 +102,7 @@ strip_conversions(Node *node)
 		else if (IsA(node, FuncExpr) &&
 				 (((FuncExpr *) node)->funcformat == COERCE_EXPLICIT_CAST ||
 				  ((FuncExpr *) node)->funcformat == COERCE_IMPLICIT_CAST ||
-				  ((FuncExpr *) node)->funcid == F_ORA_RAW_TO_CHAR))
+				  func_expr_proc_oid((FuncExpr *) node) == F_ORA_RAW_TO_CHAR))
 			node = linitial(((FuncExpr *) node)->args);
 		else
 			return node;

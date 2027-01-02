@@ -45,10 +45,23 @@ typedef bool (*planstate_tree_walker_callback) (PlanState *planstate,
 typedef Node *(*tree_mutator_callback) (Node *node, void *context);
 
 
+/*
+ * The OID of the function in pg_proc, or InvalidOid if it isn't there.  The
+ * funcid of a function of a package, of a PL/iSQL block or of a WITH clause is
+ * its number in that place.  So use this to compare a function with a constant,
+ * or to look it up.
+ */
+static inline Oid
+func_expr_proc_oid(const FuncExpr *func)
+{
+	return FUNC_EXPR_FROM_PG_PROC(func->function_from) ? func->funcid : InvalidOid;
+}
+
 /* Is this FuncExpr a reference like sequence.NEXTVAL?  (Needs utils/fmgroids.h) */
 #define IsSequenceRef(func) \
 	((func)->funcformat == COERCE_SQL_SYNTAX && \
-	 ((func)->funcid == F_NEXTVAL || (func)->funcid == F_CURRVAL) && \
+	 (func_expr_proc_oid(func) == F_NEXTVAL || \
+	  func_expr_proc_oid(func) == F_CURRVAL) && \
 	 IsA(linitial((func)->args), Const))
 #define SequenceRefOid(func) \
 	DatumGetObjectId(linitial_node(Const, (func)->args)->constvalue)

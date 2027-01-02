@@ -652,8 +652,8 @@ setDerefAsOwner_walker(Node *node, Oid *context)
 		return query_tree_walker((Query *) node, setDerefAsOwner_walker,
 								 context, 0);
 	if (IsA(node, FuncExpr) &&
-		(((FuncExpr *) node)->funcid == F_ORA_DEREF_INTERNAL ||
-		 ((FuncExpr *) node)->funcid == F_ORA_REF_IS_DANGLING))
+		(func_expr_proc_oid((FuncExpr *) node) == F_ORA_DEREF_INTERNAL ||
+		 func_expr_proc_oid((FuncExpr *) node) == F_ORA_REF_IS_DANGLING))
 	{
 		FuncExpr   *func = (FuncExpr *) node;
 		MemoryContext oldcontext;

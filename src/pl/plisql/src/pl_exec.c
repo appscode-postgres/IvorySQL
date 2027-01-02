@@ -6177,14 +6177,14 @@ constructor_lobs(PLiSQL_execstate * estate, Node *node)
 	{
 		FuncExpr   *func = (FuncExpr *) node;
 
-		if (func->funcid == F_PLISQL_COLL_CONSTRUCT)
+		if (func_expr_proc_oid(func) == F_PLISQL_COLL_CONSTRUCT)
 			args = list_make1(linitial(func->args));
 		else
 			args = func->args;
 
 		/* These take whole collections, so we don't know the elements */
 		if (!IsA(linitial(args), ArrayExpr) ||
-			func->funcid != F_PLISQL_COLL_CONSTRUCT)
+			func_expr_proc_oid(func) != F_PLISQL_COLL_CONSTRUCT)
 		{
 			foreach_ptr(Node, arg, args)
 			{
@@ -6312,8 +6312,8 @@ static bool
 is_collection_element(Node *node)
 {
 	return IsA(node, FuncExpr) &&
-		(((FuncExpr *) node)->funcid == F_PLISQL_COLL_GET_INTERNAL ||
-		 ((FuncExpr *) node)->funcid == F_PLISQL_COLL_GET_STRING_INTERNAL);
+		(func_expr_proc_oid((FuncExpr *) node) == F_PLISQL_COLL_GET_INTERNAL ||
+		 func_expr_proc_oid((FuncExpr *) node) == F_PLISQL_COLL_GET_STRING_INTERNAL);
 }
 
 static bool
@@ -17326,7 +17326,9 @@ exec_check_rw_parameter(PLiSQL_expr * expr, int paramid)
 	{
 		FuncExpr   *fexpr = (FuncExpr *) sexpr;
 
-		funcid = fexpr->funcid;
+		funcid = func_expr_proc_oid(fexpr);
+		if (!OidIsValid(funcid))
+			return;
 		fargs = fexpr->args;
 	}
 	else if (IsA(sexpr, OpExpr))

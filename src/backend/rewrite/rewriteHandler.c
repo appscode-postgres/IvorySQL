@@ -1246,8 +1246,9 @@ rewriteTargetListIU(List *targetList,
 				{
 					Node	   *numvar;
 					FuncExpr   *fun = (FuncExpr *) new_tle->expr;
-					char	   *funname = get_func_name(fun->funcid);
-					if (pg_strcasecmp(funname, "number") == 0)
+					char	   *funname = get_func_name(func_expr_proc_oid(fun));
+
+					if (funname != NULL && pg_strcasecmp(funname, "number") == 0)
 					{
 						numvar = (Node *) linitial(fun->args);
 						if (IsA(numvar, Const) && ((Const *) numvar)->constisnull)
@@ -1666,7 +1667,8 @@ mark_sequence_refs_walker(Node *node, void *context)
 	{
 		FuncExpr   *func = (FuncExpr *) node;
 
-		if (func->funcid == F_NEXTVAL || func->funcid == F_CURRVAL)
+		if (func_expr_proc_oid(func) == F_NEXTVAL ||
+			func_expr_proc_oid(func) == F_CURRVAL)
 			func->funcformat = COERCE_SQL_SYNTAX;
 	}
 	return expression_tree_walker(node, mark_sequence_refs_walker, context);
