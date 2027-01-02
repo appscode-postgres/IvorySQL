@@ -15,6 +15,8 @@
 #include "utils/ora_nls.h"
 
 extern bool ora_uca_sort_exists(OraSort sort);
-extern bytea *ora_uca_sort_key(const char *str, int len, OraSort sort);
+extern bytea *ora_uca_sort_key(const char *str, int len, OraSort sort, bool whole);
+extern int	ora_uca_letter_length(const unsigned char *p, const unsigned char *end,
+								  OraSort sort);
 
 #endif							/* NLS_UCA_H */

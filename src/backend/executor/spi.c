@@ -719,7 +719,13 @@ SPI_inside_nonatomic_context(void)
 }
 
 
-/* Parse, plan, and execute a query string */
+/*
+ * Parse, plan, and execute a query string
+ *
+ * This and the other functions without SPIExecuteOptions or SPIPrepareOptions are
+ * for queries of the server and of extensions, so that NLS_COMP doesn't change
+ * what these compare.  Procedural languages use the others.
+ */
 int
 SPI_execute(const char *src, bool read_only, long tcount)
 {
@@ -737,7 +743,7 @@ SPI_execute(const char *src, bool read_only, long tcount)
 	memset(&plan, 0, sizeof(_SPI_plan));
 	plan.magic = _SPI_PLAN_MAGIC;
 	plan.parse_mode = RAW_PARSE_DEFAULT;
-	plan.cursor_options = CURSOR_OPT_PARALLEL_OK;
+	plan.cursor_options = CURSOR_OPT_PARALLEL_OK | CURSOR_OPT_ORA_BINARY;
 
 	_SPI_prepare_oneshot_plan(src, &plan);
 
@@ -961,7 +967,7 @@ SPI_execute_with_args(const char *src,
 	memset(&plan, 0, sizeof(_SPI_plan));
 	plan.magic = _SPI_PLAN_MAGIC;
 	plan.parse_mode = RAW_PARSE_DEFAULT;
-	plan.cursor_options = CURSOR_OPT_PARALLEL_OK;
+	plan.cursor_options = CURSOR_OPT_PARALLEL_OK | CURSOR_OPT_ORA_BINARY;
 	plan.nargs = nargs;
 	plan.argtypes = argtypes;
 	plan.parserSetup = NULL;
@@ -1011,7 +1017,7 @@ SPI_prepare_cursor(const char *src, int nargs, Oid *argtypes,
 	memset(&plan, 0, sizeof(_SPI_plan));
 	plan.magic = _SPI_PLAN_MAGIC;
 	plan.parse_mode = RAW_PARSE_DEFAULT;
-	plan.cursor_options = cursorOptions;
+	plan.cursor_options = cursorOptions | CURSOR_OPT_ORA_BINARY;
 	plan.nargs = nargs;
 	plan.argtypes = argtypes;
 	plan.parserSetup = NULL;
@@ -1086,7 +1092,7 @@ SPI_prepare_params(const char *src,
 	memset(&plan, 0, sizeof(_SPI_plan));
 	plan.magic = _SPI_PLAN_MAGIC;
 	plan.parse_mode = RAW_PARSE_DEFAULT;
-	plan.cursor_options = cursorOptions;
+	plan.cursor_options = cursorOptions | CURSOR_OPT_ORA_BINARY;
 	plan.nargs = 0;
 	plan.argtypes = NULL;
 	plan.parserSetup = parserSetup;
@@ -1676,7 +1682,7 @@ SPI_cursor_open_with_args(const char *name,
 	memset(&plan, 0, sizeof(_SPI_plan));
 	plan.magic = _SPI_PLAN_MAGIC;
 	plan.parse_mode = RAW_PARSE_DEFAULT;
-	plan.cursor_options = cursorOptions;
+	plan.cursor_options = cursorOptions | CURSOR_OPT_ORA_BINARY;
 	plan.nargs = nargs;
 	plan.argtypes = argtypes;
 	plan.parserSetup = NULL;

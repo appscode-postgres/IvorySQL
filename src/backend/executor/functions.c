@@ -34,6 +34,7 @@
 #include "utils/funccache.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/ora_nls.h"
 #include "utils/ora_lob.h"
 #include "utils/plancache.h"
 #include "utils/snapmgr.h"
@@ -134,6 +135,7 @@ typedef struct SQLFunctionHashEntry
 	List	   *source_list;	/* RawStmts or Queries read from pg_proc */
 	int			num_queries;	/* original length of source_list */
 	bool		raw_source;		/* true if source_list contains RawStmts */
+	bool		in_system_schema;	/* in one of ora_is_system_schema()? */
 
 	List	   *plansource_list;	/* CachedPlanSources for fn's queries */
 
@@ -991,7 +993,8 @@ prepare_next_query(SQLFunctionHashEntry *func)
 					   0,
 					   (ParserSetupHook) sql_fn_parser_setup,
 					   func->pinfo,
-					   CURSOR_OPT_PARALLEL_OK | CURSOR_OPT_NO_SCROLL,
+					   CURSOR_OPT_PARALLEL_OK | CURSOR_OPT_NO_SCROLL |
+					   (func->in_system_schema ? CURSOR_OPT_ORA_BINARY : 0),
 					   false);
 
 	/*
@@ -1118,6 +1121,7 @@ sql_compile_callback(FunctionCallInfo fcinfo,
 
 	/* Remember routine kind */
 	func->prokind = procedureStruct->prokind;
+	func->in_system_schema = ora_is_system_schema(procedureStruct->pronamespace);
 
 	/*
 	 * We need the actual argument types to pass to the parser.  Also make

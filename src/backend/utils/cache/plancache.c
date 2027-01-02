@@ -1873,7 +1873,8 @@ GetCachedExpression(Node *expr)
 	 * Everything built here is leaked in the caller's context; that's
 	 * intentional to minimize the size of the permanent data structure.
 	 */
-	expr = ora_nls_apply(expr);
+	/* Casts of PL/pgSQL and conditions of domains, not comparisons of a user */
+	expr = ora_nls_apply(expr, true);
 	expr = (Node *) expression_planner_with_deps((Expr *) expr,
 												 &relationOids,
 												 &invalItems);

@@ -137,6 +137,7 @@
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/ora_compatible.h"
+#include "utils/ora_nls.h"
 #include "utils/pg_locale.h"
 #include "utils/rel.h"
 #include "utils/selfuncs.h"
@@ -250,6 +251,8 @@ static double convert_timevalue_to_scalar(Datum value, Oid typid,
 static Node *strip_all_phvs_deep(PlannerInfo *root, Node *node);
 static bool contain_placeholder_walker(Node *node, void *context);
 static Node *strip_all_phvs_mutator(Node *node, void *context);
+static void examine_sort_key(PlannerInfo *root, Node *node, int varRelid,
+							 VariableStatData *vardata);
 static void examine_simple_variable(PlannerInfo *root, Var *var,
 									VariableStatData *vardata);
 static void examine_indexcol_variable(PlannerInfo *root, IndexOptInfo *index,
@@ -6012,9 +6015,42 @@ examine_variable(PlannerInfo *root, Node *node, int varRelid,
 				pos++;
 			}
 		}
+
+		if (vardata->statsTuple == NULL)
+			examine_sort_key(root, node, varRelid, vardata);
 	}
 
 	bms_free(varnos);
+}
+
+/*
+ * examine_sort_key
+ *		Handle the key of a string for NLS_SORT in examine_variable
+ *
+ * It has about as many different values as the string, and the same fraction of
+ * NULLs, so use these statistics without the values.
+ */
+static void
+examine_sort_key(PlannerInfo *root, Node *node, int varRelid,
+				 VariableStatData *vardata)
+{
+	VariableStatData string;
+
+	if (!IsA(node, FuncExpr) || !ora_is_sort_key_function(((FuncExpr *) node)->funcid))
+		return;
+	examine_variable(root, linitial(((FuncExpr *) node)->args), varRelid, &string);
+	if (HeapTupleIsValid(string.statsTuple))
+	{
+		HeapTuple	tuple = heap_copytuple(string.statsTuple);
+		Form_pg_statistic stats = (Form_pg_statistic) GETSTRUCT(tuple);
+
+		stats->stakind1 = stats->stakind2 = stats->stakind3 =
+			stats->stakind4 = stats->stakind5 = 0;
+		vardata->statsTuple = tuple;
+		vardata->freefunc = heap_freetuple;
+		vardata->acl_ok = string.acl_ok;
+	}
+	ReleaseVariableStats(string);
 }
 
 /*
