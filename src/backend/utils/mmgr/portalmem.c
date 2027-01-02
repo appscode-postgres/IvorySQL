@@ -1085,12 +1085,18 @@ AtCleanup_Portals(void)
  * If an error happened while a portal was being set up and the transaction
  * is already aborted, whoever was setting up the portal is gone, so mark it
  * as droppable.
+ *
+ * No cursor loop goes on, either.  Abort of a subtransaction doesn't drop the
+ * cursors of those that were held by ROLLBACK TO a savepoint of the client, and
+ * COMMIT would complain about them.
  */
 void
 PortalErrorCleanup(void)
 {
 	HASH_SEQ_STATUS status;
 	PortalHashEnt *hentry;
+
+	DropAbandonedLoops(0);
 
 	hash_seq_init(&status, PortalHashTable);
 
