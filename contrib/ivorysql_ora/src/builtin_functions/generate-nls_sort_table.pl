@@ -15,6 +15,9 @@ use warnings FATAL => 'all';
 
 use constant MAX_CHARS => 3;
 
+# The accent of a letter that is the same as several others, see nls_sort.c
+use constant SAME_LETTERS => 1;
+
 my $turkish;
 
 my ($rules_file, $unicode_file) = @ARGV;
@@ -232,7 +235,8 @@ sub make_table
 	# letters at the place of others
 	foreach my $item (@{ $sort->{alike} })
 	{
-		my ($letter, $base, $mark) = split m{[=/]}, $item;
+		my $same = $item =~ /==/;
+		my ($letter, $base, $mark) = split m{=+|/}, $item;
 
 		next if grep { $_ eq $letter } @order;
 		next if grep { !$allowed{$_} } codes($letter);
@@ -243,6 +247,13 @@ sub make_table
 			my ($case, @chars) = @$spelling;
 			my $accent = $accent{$letter} // $own_accent + ($alike{$base} // 0);
 
+			if ($same)
+			{
+				$case = 2**@chars - 1 if lc $base ne $base;
+				$add->(\@chars, \@majors, SAME_LETTERS, $case);
+				next;
+			}
+
 			if (defined $mark)
 			{
 				$accent = $accent{$mark} // $own_accent - 1;
@@ -250,7 +261,8 @@ sub make_table
 			die "$sort->{name}: too many letters like $base\n" if $accent > 30;
 			$add->(\@chars, \@majors, $accent * 2, $case);
 		}
-		$alike{$base} += 2**(length($letter) - 1) unless defined $mark || $accent{$letter};
+		$alike{$base} += 2**(length($letter) - 1)
+		  unless defined $mark || $accent{$letter} || $same;
 	}
 
 	# And composed ones, which can have two accents.  If a letter with one of them

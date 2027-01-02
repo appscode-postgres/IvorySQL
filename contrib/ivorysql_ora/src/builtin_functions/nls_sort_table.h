@@ -532,7 +532,7 @@ static const SortLetter letters_3[] = {
 };
 
 /* XWEST_EUROPEAN, XSWISS */
-static const SortLetter letters_4[] = {
+static const SortLetter letters_57[] = {
 	{{0x0009}, {2}, 0, 0},
 	{{0x0020}, {3}, 0, 0},
 	{{0x0030}, {4}, 0, 0},
@@ -627,7 +627,7 @@ static const SortLetter letters_4[] = {
 	{{0x00DC}, {37}, 14, 1},
 	{{0x00DD}, {41}, 2, 1},
 	{{0x00DE}, {43}, 0, 1},
-	{{0x00DF}, {34, 34}, 40, 0},
+	{{0x00DF}, {34, 34}, 1, 0},
 	{{0x00E0}, {14}, 4, 0},
 	{{0x00E1}, {14}, 2, 0},
 	{{0x00E2}, {14}, 8, 0},
@@ -792,7 +792,7 @@ static const SortLetter letters_4[] = {
 };
 
 /* XGERMAN */
-static const SortLetter letters_5[] = {
+static const SortLetter letters_58[] = {
 	{{0x0009}, {2}, 0, 0},
 	{{0x0020}, {3}, 0, 0},
 	{{0x0030}, {30}, 0, 0},
@@ -887,7 +887,7 @@ static const SortLetter letters_5[] = {
 	{{0x00DC}, {24}, 8, 1},
 	{{0x00DD}, {28}, 2, 1},
 	{{0x00DE}, {23}, 16, 1},
-	{{0x00DF}, {22, 22}, 16, 0},
+	{{0x00DF}, {22, 22}, 1, 0},
 	{{0x00E0}, {4}, 4, 0},
 	{{0x00E1}, {4}, 2, 0},
 	{{0x00E2}, {4}, 6, 0},
@@ -922,7 +922,7 @@ static const SortLetter letters_5[] = {
 };
 
 /* XGERMAN_S */
-static const SortLetter letters_6[] = {
+static const SortLetter letters_59[] = {
 	{{0x0009}, {2}, 0, 0},
 	{{0x0020}, {3}, 0, 0},
 	{{0x0030}, {30}, 0, 0},
@@ -1017,7 +1017,7 @@ static const SortLetter letters_6[] = {
 	{{0x00DC}, {24}, 8, 1},
 	{{0x00DD}, {28}, 2, 1},
 	{{0x00DE}, {23}, 16, 1},
-	{{0x00DF}, {22, 22}, 16, 0},
+	{{0x00DF}, {22, 22}, 1, 0},
 	{{0x00E0}, {4}, 4, 0},
 	{{0x00E1}, {4}, 2, 0},
 	{{0x00E2}, {4}, 6, 0},
@@ -1049,11 +1049,11 @@ static const SortLetter letters_6[] = {
 	{{0x00FD}, {28}, 2, 0},
 	{{0x00FE}, {23}, 16, 0},
 	{{0x00FF}, {28}, 8, 0},
-	{{0x1E9E}, {22, 22}, 18, 0},
+	{{0x1E9E}, {22, 22}, 1, 1},
 };
 
 /* XGERMAN_DIN */
-static const SortLetter letters_8[] = {
+static const SortLetter letters_60[] = {
 	{{0x0009}, {2}, 0, 0},
 	{{0x0020}, {3}, 0, 0},
 	{{0x0030}, {4}, 0, 0},
@@ -1148,7 +1148,7 @@ static const SortLetter letters_8[] = {
 	{{0x00DC}, {37, 18}, 40, 1},
 	{{0x00DD}, {41}, 2, 1},
 	{{0x00DE}, {43}, 0, 1},
-	{{0x00DF}, {34, 34}, 40, 0},
+	{{0x00DF}, {34, 34}, 1, 0},
 	{{0x00E0}, {14}, 4, 0},
 	{{0x00E1}, {14}, 2, 0},
 	{{0x00E2}, {14}, 8, 0},
@@ -1313,7 +1313,7 @@ static const SortLetter letters_8[] = {
 };
 
 /* XGERMAN_DIN_S */
-static const SortLetter letters_9[] = {
+static const SortLetter letters_61[] = {
 	{{0x0009}, {2}, 0, 0},
 	{{0x0020}, {3}, 0, 0},
 	{{0x0030}, {4}, 0, 0},
@@ -1408,7 +1408,7 @@ static const SortLetter letters_9[] = {
 	{{0x00DC}, {37, 18}, 40, 1},
 	{{0x00DD}, {41}, 2, 1},
 	{{0x00DE}, {43}, 0, 1},
-	{{0x00DF}, {34, 34}, 40, 0},
+	{{0x00DF}, {34, 34}, 1, 0},
 	{{0x00E0}, {14}, 4, 0},
 	{{0x00E1}, {14}, 2, 0},
 	{{0x00E2}, {14}, 8, 0},
@@ -1569,7 +1569,7 @@ static const SortLetter letters_9[] = {
 	{{0x0219}, {34}, 38, 0},
 	{{0x021A}, {35}, 38, 1},
 	{{0x021B}, {35}, 38, 0},
-	{{0x1E9E}, {34, 34}, 42, 0},
+	{{0x1E9E}, {34, 34}, 1, 1},
 };
 
 /* SPANISH */
@@ -2101,7 +2101,7 @@ static const SortLetter letters_15[] = {
 };
 
 /* XCATALAN */
-static const SortLetter letters_17[] = {
+static const SortLetter letters_63[] = {
 	{{0x0009}, {2}, 0, 0},
 	{{0x0020}, {3}, 0, 0},
 	{{0x0030}, {4}, 0, 0},
@@ -2196,7 +2196,7 @@ static const SortLetter letters_17[] = {
 	{{0x00DC}, {37}, 14, 1},
 	{{0x00DD}, {41}, 2, 1},
 	{{0x00DE}, {43}, 0, 1},
-	{{0x00DF}, {34, 34}, 40, 0},
+	{{0x00DF}, {34, 34}, 1, 0},
 	{{0x00E0}, {14}, 4, 0},
 	{{0x00E1}, {14}, 2, 0},
 	{{0x00E2}, {14}, 8, 0},
@@ -2621,7 +2621,7 @@ static const SortLetter letters_18[] = {
 };
 
 /* XDANISH */
-static const SortLetter letters_19[] = {
+static const SortLetter letters_64[] = {
 	{{0x0009}, {2}, 0, 1},
 	{{0x0020}, {3}, 0, 1},
 	{{0x0030}, {4}, 0, 1},
@@ -2720,7 +2720,7 @@ static const SortLetter letters_19[] = {
 	{{0x00DC}, {41}, 40, 0},
 	{{0x00DD}, {41}, 2, 0},
 	{{0x00DE}, {35, 21}, 40, 0},
-	{{0x00DF}, {34, 34}, 40, 1},
+	{{0x00DF}, {34, 34}, 1, 1},
 	{{0x00E0}, {14}, 4, 1},
 	{{0x00E1}, {14}, 2, 1},
 	{{0x00E2}, {14}, 8, 1},
@@ -4709,7 +4709,7 @@ static const SortLetter letters_27[] = {
 };
 
 /* XCZECH */
-static const SortLetter letters_28[] = {
+static const SortLetter letters_65[] = {
 	{{0x0009}, {2}, 0, 0},
 	{{0x0020}, {3}, 0, 0},
 	{{0x0030}, {4}, 0, 0},
@@ -4808,7 +4808,7 @@ static const SortLetter letters_28[] = {
 	{{0x00DC}, {41}, 14, 1},
 	{{0x00DD}, {45}, 2, 1},
 	{{0x00DE}, {48}, 0, 1},
-	{{0x00DF}, {37, 37}, 40, 0},
+	{{0x00DF}, {37, 37}, 1, 0},
 	{{0x00E0}, {14}, 4, 0},
 	{{0x00E1}, {14}, 2, 0},
 	{{0x00E2}, {14}, 8, 0},
@@ -5233,7 +5233,7 @@ static const SortLetter letters_29[] = {
 };
 
 /* XSLOVAK */
-static const SortLetter letters_30[] = {
+static const SortLetter letters_66[] = {
 	{{0x0009}, {2}, 0, 0},
 	{{0x0020}, {3}, 0, 0},
 	{{0x0030}, {4}, 0, 0},
@@ -5340,7 +5340,7 @@ static const SortLetter letters_30[] = {
 	{{0x00DC}, {45}, 14, 1},
 	{{0x00DD}, {49}, 2, 1},
 	{{0x00DE}, {52}, 0, 1},
-	{{0x00DF}, {41, 41}, 40, 0},
+	{{0x00DF}, {41, 41}, 1, 0},
 	{{0x00E0}, {14}, 4, 0},
 	{{0x00E1}, {14}, 2, 0},
 	{{0x00E2}, {14}, 8, 0},
@@ -5765,7 +5765,7 @@ static const SortLetter letters_31[] = {
 };
 
 /* XSLOVENIAN */
-static const SortLetter letters_32[] = {
+static const SortLetter letters_67[] = {
 	{{0x0009}, {2}, 0, 0},
 	{{0x0020}, {3}, 0, 0},
 	{{0x0030}, {4}, 0, 0},
@@ -5860,7 +5860,7 @@ static const SortLetter letters_32[] = {
 	{{0x00DC}, {41}, 14, 1},
 	{{0x00DD}, {45}, 2, 1},
 	{{0x00DE}, {48}, 0, 1},
-	{{0x00DF}, {37, 37}, 40, 0},
+	{{0x00DF}, {37, 37}, 1, 0},
 	{{0x00E0}, {14}, 4, 0},
 	{{0x00E1}, {14}, 2, 0},
 	{{0x00E2}, {14}, 8, 0},
@@ -6025,7 +6025,7 @@ static const SortLetter letters_32[] = {
 };
 
 /* XCROATIAN */
-static const SortLetter letters_34[] = {
+static const SortLetter letters_68[] = {
 	{{0x0009}, {2}, 0, 0},
 	{{0x0020}, {3}, 0, 0},
 	{{0x0030}, {4}, 0, 0},
@@ -6132,7 +6132,7 @@ static const SortLetter letters_34[] = {
 	{{0x00DC}, {44}, 14, 1},
 	{{0x00DD}, {48}, 2, 1},
 	{{0x00DE}, {51}, 0, 1},
-	{{0x00DF}, {40, 40}, 40, 0},
+	{{0x00DF}, {40, 40}, 1, 0},
 	{{0x00E0}, {14}, 4, 0},
 	{{0x00E1}, {14}, 2, 0},
 	{{0x00E2}, {14}, 8, 0},
@@ -6557,7 +6557,7 @@ static const SortLetter letters_35[] = {
 };
 
 /* XHUNGARIAN */
-static const SortLetter letters_36[] = {
+static const SortLetter letters_69[] = {
 	{{0x0009}, {2}, 0, 0},
 	{{0x0020}, {3}, 0, 0},
 	{{0x0030}, {4}, 0, 0},
@@ -6676,7 +6676,7 @@ static const SortLetter letters_36[] = {
 	{{0x00DC}, {44}, 0, 1},
 	{{0x00DD}, {48}, 2, 1},
 	{{0x00DE}, {51}, 0, 1},
-	{{0x00DF}, {38, 38}, 40, 0},
+	{{0x00DF}, {38, 38}, 1, 0},
 	{{0x00E0}, {14}, 4, 0},
 	{{0x00E1}, {14}, 2, 0},
 	{{0x00E2}, {14}, 8, 0},
@@ -8141,7 +8141,7 @@ static const SortLetter letters_41[] = {
 };
 
 /* XTURKISH */
-static const SortLetter letters_42[] = {
+static const SortLetter letters_70[] = {
 	{{0x0009}, {2}, 0, 0},
 	{{0x0020}, {3}, 0, 0},
 	{{0x0030}, {4}, 0, 0},
@@ -8236,7 +8236,7 @@ static const SortLetter letters_42[] = {
 	{{0x00DC}, {42}, 0, 1},
 	{{0x00DD}, {46}, 2, 1},
 	{{0x00DE}, {48}, 0, 1},
-	{{0x00DF}, {37, 37}, 40, 0},
+	{{0x00DF}, {37, 37}, 1, 0},
 	{{0x00E0}, {14}, 4, 0},
 	{{0x00E1}, {14}, 2, 0},
 	{{0x00E2}, {14}, 8, 0},
@@ -11500,22 +11500,14 @@ static const SortTable sort_tables[] = {
 	[1] = {letters_1, lengthof(letters_1), true},
 	[2] = {letters_2, lengthof(letters_2), true},
 	[3] = {letters_3, lengthof(letters_3), false},
-	[4] = {letters_4, lengthof(letters_4), false},
-	[5] = {letters_5, lengthof(letters_5), true},
-	[6] = {letters_6, lengthof(letters_6), true},
 	[7] = {letters_3, lengthof(letters_3), false},
-	[8] = {letters_8, lengthof(letters_8), false},
-	[9] = {letters_9, lengthof(letters_9), false},
 	[10] = {letters_3, lengthof(letters_3), false},
-	[11] = {letters_4, lengthof(letters_4), false},
 	[12] = {letters_2, lengthof(letters_2), true},
 	[13] = {letters_3, lengthof(letters_3), false},
 	[14] = {letters_14, lengthof(letters_14), false},
 	[15] = {letters_15, lengthof(letters_15), false},
 	[16] = {letters_3, lengthof(letters_3), false},
-	[17] = {letters_17, lengthof(letters_17), false},
 	[18] = {letters_18, lengthof(letters_18), false},
-	[19] = {letters_19, lengthof(letters_19), false},
 	[20] = {letters_20, lengthof(letters_20), false},
 	[21] = {letters_21, lengthof(letters_21), false},
 	[22] = {letters_22, lengthof(letters_22), false},
@@ -11524,21 +11516,15 @@ static const SortTable sort_tables[] = {
 	[25] = {letters_25, lengthof(letters_25), false},
 	[26] = {letters_26, lengthof(letters_26), false},
 	[27] = {letters_27, lengthof(letters_27), false},
-	[28] = {letters_28, lengthof(letters_28), false},
 	[29] = {letters_29, lengthof(letters_29), false},
-	[30] = {letters_30, lengthof(letters_30), false},
 	[31] = {letters_31, lengthof(letters_31), false},
-	[32] = {letters_32, lengthof(letters_32), false},
 	[33] = {letters_31, lengthof(letters_31), false},
-	[34] = {letters_34, lengthof(letters_34), false},
 	[35] = {letters_35, lengthof(letters_35), false},
-	[36] = {letters_36, lengthof(letters_36), false},
 	[37] = {letters_37, lengthof(letters_37), false},
 	[38] = {letters_38, lengthof(letters_38), false},
 	[39] = {letters_39, lengthof(letters_39), false},
 	[40] = {letters_40, lengthof(letters_40), false},
 	[41] = {letters_41, lengthof(letters_41), false},
-	[42] = {letters_42, lengthof(letters_42), false},
 	[43] = {letters_43, lengthof(letters_43), false},
 	[44] = {letters_43, lengthof(letters_43), false},
 	[45] = {letters_45, lengthof(letters_45), false},
@@ -11553,4 +11539,18 @@ static const SortTable sort_tables[] = {
 	[54] = {letters_54, lengthof(letters_54), false},
 	[55] = {letters_55, lengthof(letters_55), false},
 	[56] = {letters_56, lengthof(letters_56), false},
+	[57] = {letters_57, lengthof(letters_57), false},
+	[58] = {letters_58, lengthof(letters_58), true},
+	[59] = {letters_59, lengthof(letters_59), true},
+	[60] = {letters_60, lengthof(letters_60), false},
+	[61] = {letters_61, lengthof(letters_61), false},
+	[62] = {letters_57, lengthof(letters_57), false},
+	[63] = {letters_63, lengthof(letters_63), false},
+	[64] = {letters_64, lengthof(letters_64), false},
+	[65] = {letters_65, lengthof(letters_65), false},
+	[66] = {letters_66, lengthof(letters_66), false},
+	[67] = {letters_67, lengthof(letters_67), false},
+	[68] = {letters_68, lengthof(letters_68), false},
+	[69] = {letters_69, lengthof(letters_69), false},
+	[70] = {letters_70, lengthof(letters_70), false},
 };

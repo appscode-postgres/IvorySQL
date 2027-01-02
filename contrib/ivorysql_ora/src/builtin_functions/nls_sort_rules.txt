@@ -40,7 +40,8 @@
 #	letters with an accent that is greater than all others, or with the one in
 #	hexadecimal after a slash.  "ß=ss" puts it at the place of two letters.
 #	Letters at the same place are in the order of this line.  The line adds to
-#	those before, or replaces them for the same letter.
+#	those before, or replaces them for the same letter.  "ß==ss" makes the
+#	letter the same as these letters, so that the strings are equal.
 # others last | mixed
 #	Where characters beyond ISO 8859-1 that aren't letters go if the letters of
 #	two strings are the same: after them, or among the accents, by the high byte
@@ -92,25 +93,28 @@ case upper
 # (Database Globalization Support Guide, "Monolingual Linguistic Sorts").  So
 # letters of two characters, like ch, are only in these.
 
+# In the sorts with an X, ß is "sorted exactly the same as the string ss"
+# (the same guide, "Expanding Characters").
+
 sort 3 WEST_EUROPEAN
-sort 4 XWEST_EUROPEAN
-alike ß=ss
-sort 5 XGERMAN
+sort 57 XWEST_EUROPEAN
+alike ß==ss
+sort 58 XGERMAN
 like GERMAN
-alike ß=ss
-sort 6 XGERMAN_S
+alike ß==ss
+sort 59 XGERMAN_S
 like XGERMAN
 characters 00-FF 1E9E
-alike ẞ=ss
+alike ẞ==SS
 sort 7 GERMAN_DIN
-sort 8 XGERMAN_DIN
-alike ä=ae ö=oe ü=ue ß=ss
-sort 9 XGERMAN_DIN_S
+sort 60 XGERMAN_DIN
+alike ä=ae ö=oe ü=ue ß==ss
+sort 61 XGERMAN_DIN_S
 like XGERMAN_DIN
-alike ẞ=ss
+alike ẞ==SS
 sort 10 SWISS
-sort 11 XSWISS
-alike ß=ss
+sort 62 XSWISS
+alike ß==ss
 sort 12 XFRENCH
 like FRENCH
 sort 13 ITALIAN
@@ -121,16 +125,16 @@ like SPANISH
 place c ch
 place l ll
 sort 16 CATALAN
-sort 17 XCATALAN
-alike æ=ae ß=ss
+sort 63 XCATALAN
+alike æ=ae ß==ss
 sort 18 DANISH
 order a-i ı j-n ŋ o-t ŧ u-z
 case upper
 place z æ ø å
 alike þ=th ü=y ű=y ä=æ ö=ø ő=ø
-sort 19 XDANISH
+sort 64 XDANISH
 like DANISH
-alike aa=å ß=ss
+alike aa=å ß==ss
 sort 20 NORWEGIAN
 order a-i ı j-n ŋ o-t ŧ u-z
 place z æ ø å
@@ -170,10 +174,10 @@ place c č
 place r ř
 place s š
 place z ž
-sort 28 XCZECH
+sort 65 XCZECH
 like CZECH
 place h ch
-alike ß=ss
+alike ß==ss
 sort 29 SLOVAK
 place a ä
 place c č
@@ -181,32 +185,32 @@ place o ô
 place r ř
 place s š
 place z ž
-sort 30 XSLOVAK
+sort 66 XSLOVAK
 like SLOVAK
 place d dz dž
 place h ch
-alike ß=ss
+alike ß==ss
 sort 31 SLOVENIAN
 place c č ć
 place d đ
 place s š
 place z ž
-sort 32 XSLOVENIAN
+sort 67 XSLOVENIAN
 like SLOVENIAN
-alike ß=ss
+alike ß==ss
 sort 33 CROATIAN
 like SLOVENIAN
-sort 34 XCROATIAN
+sort 68 XCROATIAN
 like CROATIAN
 place d dž đ
 place l lj
 place n nj
-alike ß=ss
+alike ß==ss
 sort 35 HUNGARIAN
 place o ö
 place u ü
 alike ő=ö ű=ü
-sort 36 XHUNGARIAN
+sort 69 XHUNGARIAN
 like HUNGARIAN
 place c cs
 place g gy
@@ -214,7 +218,7 @@ place n ny
 place s sz
 place t ty
 place z zs
-alike ß=ss
+alike ß==ss
 sort 37 ROMANIAN
 place a ă â
 place i î
@@ -257,9 +261,9 @@ place h ı
 place o ö
 place s ş
 place u ü
-sort 42 XTURKISH
+sort 70 XTURKISH
 like TURKISH
-alike æ=ae ß=ss
+alike æ=ae ß==ss
 sort 43 AZERBAIJANI
 like TURKISH
 characters 00-17F 18F 1A0-1A1 1AF-1B0 218-21B 259 1E9E

@@ -923,6 +923,20 @@ ALTER SESSION SET NLS_SORT = BINARY;
       table says otherwise.
      </para>
     </listitem>
+    <listitem>
+     <para>
+      Where the table says that <literal>&szlig;</literal> is like
+      <literal>ss</literal>, the two are the same:
+      <literal>Ma&szlig;e</literal> and <literal>Masse</literal> are equal in
+      <literal>XGERMAN</literal>, also in a unique index on
+      <function>NLSSORT</function>.  The capital <literal>&#x1E9E;</literal> is
+      the same as <literal>SS</literal> in <literal>XGERMAN_S</literal> and
+      <literal>XGERMAN_DIN_S</literal>.  But <literal>LIKE</literal> and the
+      functions that search in strings, such as <function>INSTR</function> and
+      <function>REPLACE</function>, compare letter by letter, so there
+      <literal>&szlig;</literal> is only equal to <literal>&szlig;</literal>.
+     </para>
+    </listitem>
    </itemizedlist>
   </para>
 
@@ -1165,6 +1179,13 @@ SELECT indexrelid::regclass, pg_get_indexdef(indexrelid)
    Other results of <function>NLSSORT</function> that are stored, such as those in
    a table, in a generated column or in the bounds of partitions, have to be
    computed again.
+  </para>
+
+  <para>
+   The sorts in which <literal>&szlig;</literal> is like <literal>ss</literal> have
+   new numbers, 57 to 70, as strings with <literal>&szlig;</literal> were greater
+   than those with <literal>ss</literal> before.  If a unique index has both,
+   <command>REINDEX</command> raises an error, and you have to change one of them.
   </para>
 
   <para>

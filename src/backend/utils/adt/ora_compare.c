@@ -80,13 +80,14 @@ not_supported(const char *what)
 /*
  * Are different strings never equal in this sort?  In those of
  * nls_sort_rules.txt each letter has an accent and case of its own.  BENGALI has
- * two ways to write some of them.
+ * two ways to write some of them, and some sorts treat ß as ss.
  */
 bool
 ora_sort_is_exact(OraSort sort)
 {
 	return sort > ORA_SORT_BINARY && sort < ORA_SORT_FIRST_UCA &&
-		sort != ORA_SORT_BENGALI;
+		sort != ORA_SORT_BENGALI &&
+		!(sort >= ORA_SORT_FIRST_SHARP_S && sort <= ORA_SORT_LAST_SHARP_S);
 }
 
 /* Strings, also LOBs, unless they have another collation */

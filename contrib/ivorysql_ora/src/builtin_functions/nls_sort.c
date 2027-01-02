@@ -76,6 +76,12 @@ PG_FUNCTION_INFO_V1(ora_check_nls_case);
  */
 #define WEIGHT_ACCENT		0xC0
 
+/*
+ * Instead of the accent of a letter: it is the same as the letters that it has in
+ * the first part, as ß is in some sorts.  So it has the second part of each.
+ */
+#define ACCENT_SAME_LETTERS	1
+
 /* The letters of a sort: nls_sort_rules.txt says what they are */
 #define MAX_LETTER_CHARS	3
 
@@ -319,13 +325,18 @@ make_sort_key(text *arg, OraSort sort, bool whole)
 		p += char_len;
 		if (letter != NULL)
 		{
+			while (ncounts < MAX_LETTER_CHARS && letter->first[ncounts] != 0)
+				ncounts++;
 			weights[0] = WEIGHT_ACCENT;
-			if ((sort & ORA_SORT_AI) == 0)
+			if ((sort & ORA_SORT_AI) == 0 && letter->accent != ACCENT_SAME_LETTERS)
 				weights[0] += letter->accent;
 			if ((sort & (ORA_SORT_AI | ORA_SORT_CI)) == 0)
 				weights[0] += letter->letter_case;
-			while (ncounts < MAX_LETTER_CHARS && letter->first[ncounts] != 0)
-				ncounts++;
+			if (letter->accent == ACCENT_SAME_LETTERS)
+			{
+				for (nweights = 1; nweights < ncounts; nweights++)
+					weights[nweights] = weights[0];
+			}
 		}
 		else if (c < WEIGHT_ACCENT - 1)
 			weights[0] = c;

@@ -1813,7 +1813,9 @@ LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
  */
 DO $do$
 BEGIN
-  FOR i IN 0 .. 56 LOOP
+  FOR i IN 0 .. 70 LOOP
+    -- former numbers, see renewed_sorts in ora_sort.c
+    CONTINUE WHEN i IN (4, 5, 6, 8, 9, 11, 17, 19, 28, 30, 32, 34, 36, 42);
     FOR variant IN 0 .. 2 LOOP
       CONTINUE WHEN i = 0 AND variant = 0;
       EXECUTE pg_catalog.format('CREATE COLLATION sys._ora_sort_%s (provider = builtin, locale = ''C'')', i + variant * 4096);

@@ -85,6 +85,9 @@ typedef enum OraComp
 
 #define ORA_SORT_BINARY	0
 #define ORA_SORT_BENGALI 55
+/* These treat ß as ss, and have all numbers in between */
+#define ORA_SORT_FIRST_SHARP_S	57
+#define ORA_SORT_LAST_SHARP_S	70
 #define ORA_SORT_CI		0x1000	/* the case doesn't count */
 #define ORA_SORT_AI		0x2000	/* nor do accents */
 /*

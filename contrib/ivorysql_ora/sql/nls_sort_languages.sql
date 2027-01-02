@@ -62,6 +62,45 @@ CREATE VIEW regress_sort_words AS SELECT name, regexp_split_to_table(words, ' ')
 SELECT name, LISTAGG(w, ' ') WITHIN GROUP (ORDER BY NLSSORT(w, 'NLS_SORT=' || name), w COLLATE pg_catalog."C") AS words
   FROM regress_sort_words GROUP BY name ORDER BY name COLLATE pg_catalog."C";
 
+-- ß is the same as ss in the sorts that list it as an expanding character
+SELECT x.name, NLSSORT('Maße', 'NLS_SORT=' || x.name) = NLSSORT('Masse', 'NLS_SORT=' || x.name) AS same,
+    NLSSORT('Maße', 'NLS_SORT=' || x.name || '_CI') = NLSSORT('MASSE', 'NLS_SORT=' || x.name || '_CI') AS ci,
+    NLSSORT('Maße', 'NLS_SORT=' || x.name || '_AI') = NLSSORT('MÂSSE', 'NLS_SORT=' || x.name || '_AI') AS ai,
+    NLSSORT('Maße', 'NLS_SORT=' || x.name) = NLSSORT('MaSse', 'NLS_SORT=' || x.name) AS other_case,
+    NLSSORT('MAẞE', 'NLS_SORT=' || x.name) = NLSSORT('MASSE', 'NLS_SORT=' || x.name) AS capital
+  FROM v$nls_valid_values v, LATERAL (SELECT v.value::text AS name) x
+  WHERE v.parameter = 'SORT' AND v.value NOT LIKE '%\_M' ESCAPE '\' AND v.value NOT LIKE 'UCA%' AND v.value NOT LIKE 'BINARY%' AND v.value NOT LIKE '%\_CI' ESCAPE '\' AND v.value NOT LIKE '%\_AI' ESCAPE '\'
+    AND NLSSORT('Maße', 'NLS_SORT=' || v.value) = NLSSORT('Masse', 'NLS_SORT=' || v.value)
+  ORDER BY x.name COLLATE pg_catalog."C";
+CREATE TABLE regress_sharp_s (id int, w varchar2(20));
+INSERT INTO regress_sharp_s VALUES (1, 'Maße'), (2, 'Masse'), (3, 'Mast'), (4, 'MASSE'), (5, 'Mase'), (6, 'Massf'), (7, 'Masz'), (8, 'Maßd'), (9, 'ß'), (10, 'ss'), (11, 's');
+ALTER SESSION SET NLS_SORT = XGERMAN;
+SELECT LISTAGG(w, ' ') WITHIN GROUP (ORDER BY w, id) AS words FROM regress_sharp_s;
+SELECT id, w, COUNT(*) OVER (PARTITION BY w) AS n FROM regress_sharp_s WHERE id < 5 ORDER BY id;
+ALTER SESSION SET NLS_COMP = LINGUISTIC;
+SELECT id FROM regress_sharp_s WHERE w = 'Maße' ORDER BY id;
+SELECT a.id, b.id AS other FROM regress_sharp_s a JOIN regress_sharp_s b ON a.w = b.w WHERE a.id < b.id ORDER BY 1, 2;
+SELECT COUNT(DISTINCT w) AS words FROM regress_sharp_s;
+SELECT COUNT(*) AS n FROM (SELECT w FROM regress_sharp_s GROUP BY w);
+SELECT id FROM regress_sharp_s WHERE w IN ('ß', 'Mast') ORDER BY id;
+SELECT id FROM regress_sharp_s WHERE w LIKE 'Mas%e' ORDER BY id;
+SELECT id FROM regress_sharp_s WHERE w LIKE 'Maß%' ORDER BY id;
+SELECT INSTR('Masse', 'ß') AS i, INSTR('Maße', 'ss') AS j, REPLACE('Maße', 'ß', 'x') AS r, REPLACE('Masse', 'ß', 'x') AS t FROM dual;
+ALTER SESSION SET NLS_SORT = XGERMAN_CI;
+SELECT id FROM regress_sharp_s WHERE w = 'maSSe' ORDER BY id;
+SELECT MIN(id) AS id, COUNT(*) AS n FROM regress_sharp_s GROUP BY w HAVING COUNT(*) > 1 ORDER BY 1;
+ALTER SESSION SET NLS_SORT = GERMAN;
+SELECT id FROM regress_sharp_s WHERE w = 'Maße' ORDER BY id;
+ALTER SESSION SET NLS_COMP = BINARY;
+ALTER SESSION SET NLS_SORT = BINARY;
+CREATE UNIQUE INDEX regress_sharp_s_w ON regress_sharp_s (NLSSORT(w, 'NLS_SORT=XGERMAN'));
+DELETE FROM regress_sharp_s WHERE id IN (2, 10);
+CREATE UNIQUE INDEX regress_sharp_s_w ON regress_sharp_s (NLSSORT(w, 'NLS_SORT=XGERMAN'));
+INSERT INTO regress_sharp_s VALUES (12, 'Masse');
+DROP TABLE regress_sharp_s;
+-- a former number
+SELECT sys._ora_sort_key('a', 5) FROM dual;
+
 -- a capital letter with an accent is at the place of the letter without it
 SELECT name FROM regress_sorts WHERE name <> 'ICELANDIC' AND name <> 'ROMANIAN'
   AND NOT (NLSSORT('Íb', 'NLS_SORT=' || name) < NLSSORT('Ic', 'NLS_SORT=' || name) AND NLSSORT('Ia', 'NLS_SORT=' || name) < NLSSORT('Íb', 'NLS_SORT=' || name));

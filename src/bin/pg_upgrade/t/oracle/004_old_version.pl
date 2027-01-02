@@ -129,6 +129,20 @@ $old->safe_psql(
 CREATE TYPE ref_person AS OBJECT (id int);
 CREATE TABLE has_ref (r REF ref_person);
 }, connect_to_oraport => 1) if $has_refs;
+# An index with the former number of a sort whose order has changed
+my $has_former_sort = $old->safe_psql('template1',
+	q{SELECT count(*) FROM pg_collation WHERE collname = '_ora_sort_5'}) eq '1';
+if ($has_former_sort)
+{
+	$old->safe_psql('postgres', 'CREATE DATABASE sorts');
+	$old->safe_psql(
+		'sorts', q{
+CREATE TABLE words (w varchar2(20));
+INSERT INTO words VALUES ('Maße');
+INSERT INTO words VALUES ('Mast');
+CREATE INDEX words_w ON words (NLSSORT(w, 'NLS_SORT=XGERMAN'));},
+		connect_to_oraport => 1);
+}
 my $has_time_zones = $old->safe_psql('template1',
 	q{SELECT typlen FROM pg_type WHERE oid = 'sys.oratimestamptz'::regtype}) ne '8';
 $old->stop;
@@ -193,6 +207,26 @@ $new->start;
 is($new->safe_psql('src', $relations_query),
 	$old_relations, 'OIDs and names of relations are the same');
 my $contents = check_database($new);
+if ($has_former_sort)
+{
+	my ($rc, $stdout, $stderr) = $new->psql(
+		'sorts',
+		q{INSERT INTO words VALUES ('Masse')},
+		connect_to_oraport => 1);
+	like($stderr, qr/the order of sort 5 has changed/,
+		'the index has the former number of a sort');
+	$new->safe_psql(
+		'sorts', q{REINDEX INDEX words_w; INSERT INTO words VALUES ('Masse')},
+		connect_to_oraport => 1);
+	is( $new->safe_psql(
+			'sorts', q{
+SET enable_seqscan = off;
+SELECT count(*) FROM words WHERE NLSSORT(w, 'NLS_SORT=XGERMAN') = NLSSORT('MASSE', 'NLS_SORT=XGERMAN')
+  OR NLSSORT(w, 'NLS_SORT=XGERMAN') = NLSSORT('Masse', 'NLS_SORT=XGERMAN')},
+			connect_to_oraport => 1),
+		'2',
+		'REINDEX gives it the present one');
+}
 $new->command_ok(
 	[
 		'pg_dumpall', '--no-sync', '--port' => $new->oraport,
