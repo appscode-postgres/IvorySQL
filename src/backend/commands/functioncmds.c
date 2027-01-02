@@ -2091,6 +2091,11 @@ CompileFunction(CompileFunctionStmt * stmt)
 	}
 	procForm = (Form_pg_proc) GETSTRUCT(tup);
 
+	/* As for the other forms of ALTER FUNCTION, it must be the owner */
+	if (!object_ownercheck(ProcedureRelationId, funcOid, GetUserId()))
+		aclcheck_error(ACLCHECK_NOT_OWNER, stmt->objtype,
+					   NameListToString(stmt->func->objname));
+
 	/* The OID of the PL/iSQL language is not fixed */
 	languageTuple = SearchSysCache1(LANGOID, ObjectIdGetDatum(procForm->prolang));
 	if (!HeapTupleIsValid(languageTuple))
