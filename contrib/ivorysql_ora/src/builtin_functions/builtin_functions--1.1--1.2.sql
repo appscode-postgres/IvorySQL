@@ -1713,8 +1713,16 @@ LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
  * column.  The collation of the strings says which sort that is; each of these
  * collations is only a name for it, with its number.
  */
-CREATE COLLATION sys._ora_sort_1 (provider = builtin, locale = 'C');
-CREATE COLLATION sys._ora_sort_2 (provider = builtin, locale = 'C');
+DO $do$
+BEGIN
+  FOR i IN 0 .. 56 LOOP
+    FOR variant IN 0 .. 2 LOOP
+      CONTINUE WHEN i = 0 AND variant = 0;
+      EXECUTE pg_catalog.format('CREATE COLLATION sys._ora_sort_%s (provider = builtin, locale = ''C'')', i + variant * 4096);
+    END LOOP;
+  END LOOP;
+END;
+$do$ LANGUAGE plpgsql;
 
 CREATE FUNCTION sys._ora_sort_sortsupport(pg_catalog.internal) RETURNS pg_catalog.void
 AS 'MODULE_PATHNAME', 'ora_sort_sortsupport'

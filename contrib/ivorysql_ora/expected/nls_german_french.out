@@ -523,9 +523,9 @@ DETAIL:  These must be the decimal character and the group separator, two differ
 ALTER SESSION SET NLS_DATE_LANGUAGE = KLINGON;
 ERROR:  invalid value for parameter "nls_date_language": "klingon"
 DETAIL:  The supported values are in the view "V$NLS_VALID_VALUES".
-ALTER SESSION SET NLS_SORT = XGERMAN;
-ERROR:  value "xgerman" of NLS_SORT is not supported
-DETAIL:  The supported values are BINARY, GERMAN and FRENCH.
+ALTER SESSION SET NLS_SORT = EBCDIC;
+ERROR:  value "ebcdic" of NLS_SORT is not supported
+DETAIL:  The supported values are in the view "V$NLS_VALID_VALUES".
 ALTER SESSION SET NLS_TIME_FORMAT = 'HH24:MI:SS NN';
 ERROR:  ORA-01821: date format not recognized
 SELECT ora_nls_call(NULL);

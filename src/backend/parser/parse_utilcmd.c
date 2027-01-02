@@ -68,6 +68,7 @@
 #include "utils/acl.h"
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_nls.h"
 #include "utils/partcache.h"
 #include "utils/rel.h"
 #include "utils/ruleutils.h"
@@ -3399,6 +3400,9 @@ transformIndexStmt(Oid relid, IndexStmt *stmt, const char *queryString)
 
 			/* We have to fix its collations too */
 			assign_expr_collations(pstate, ielem->expr);
+
+			/* NLSSORT keeps the order that the sort has now */
+			ielem->expr = ora_sort_index_expr(ielem->expr);
 
 			/*
 			 * transformExpr() should have already rejected subqueries,

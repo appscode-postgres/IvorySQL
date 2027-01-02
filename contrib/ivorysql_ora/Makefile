@@ -127,6 +127,7 @@ ORA_REGRESS = \
 	ora_raw_hex \
 	ora_conversion_functions \
 	nls_sort \
+	nls_sort_languages \
 	ora_character_datatype_functions \
 	ora_regexp_like \
 	ora_regexp_instr \

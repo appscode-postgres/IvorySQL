@@ -16,38 +16,310 @@
 # order LETTER ...
 #	The letters, in lower case, in their order.  They can have several
 #	characters, like "ch", and "a-z" is a range.
-# before CHARACTER ..., after CHARACTER ...
-#	Characters that count as letters, too, before and after those of "order".
+# place LETTER NEW-LETTER ...
+#	Puts letters directly after another one, in this order.
+# like SORT
+#	Everything that isn't said is the same as in that sort.
+# alphabet LETTER ...
+#	The same for another alphabet than the Latin one.
+# scripts unicode | own
+#	Which alphabet comes first: the Latin one, as in Unicode, or that of
+#	"alphabet".
+# digits first | last
+#	Are digits before or after all letters?
+# blanks CHARACTER ...
+#	Blanks that count as letters, too, before the others.
 # accents CHARACTER ...
 #	The combining characters that letters can be composed with, in their order.
 #	A letter with an accent is at the place of the letter without it, unless it
-#	is in "order" itself.
+#	is in "order" itself.  "0308+0301" is a letter with both.  There can also be
+#	letters here, composed ones or those of "alike": then it is the place of only
+#	this letter.
 # alike LETTER=LETTER ...
 #	Letters without a decomposition that are at the place of others, like
-#	letters with an accent that is greater than all others.
-# others mixed | last
+#	letters with an accent that is greater than all others, or with the one in
+#	hexadecimal after a slash.  "ß=ss" puts it at the place of two letters.
+#	Letters at the same place are in the order of this line.  The line adds to
+#	those before, or replaces them for the same letter.
+# others last | mixed
 #	Where characters beyond ISO 8859-1 that aren't letters go if the letters of
-#	two strings are the same: among the accents, by the high byte of their code,
-#	or after them.
+#	two strings are the same: after them, or among the accents, by the high byte
+#	of their code.
+#
+# turkish yes
+#	The capital letter of i is İ, and I is that of ı.
+#
+# swap VOWELS FIRST-LAST
+#	These vowels are written before a consonant, but count after it.
 #
 # What a letter is composed of, and its capital letter, come from
 # UnicodeData.txt.
 
+# The default: the letters, digits and accents in the order of Unicode's Default
+# Unicode Collation Element Table (DUCET).  A letter that is two letters there,
+# such as ß, is at the place of the first one, unless the sort says otherwise.
 case lower
-order a-z
+characters 00-17F 1A0-1A1 1AF-1B0 218-21B 1E9E
+digits first
+scripts unicode
+blanks \t \s
+order a-i ı j-n ŋ o-t ŧ u-z þ
+alphabet
+accents 0301 0300 0306 0302 030C 030A 0308 030B 0303 0307 0338 0327 0328 0304 0335 0309 031B 0323 0326
+alike æ=a œ=o ø=o/0338 đ=d/0335 ð=d ħ=h/0335 ł=l/0335 ß=s ẞ=s
+others last
 
-# Conventions of these sorts that no standard has.  Each is on a line of its own,
-# so that it can be replaced alone.
+sort 1 GERMAN
+# Conventions of this sort that no standard has.  Each is on a line of its own, so
+# that it can be replaced alone.
 characters 00-FF
-before \t \s
-after 0-9
+digits last
+blanks \t \s
+order a-z
 # acute, grave, circumflex, diaeresis, tilde, ring, cedilla
 accents 0301 0300 0302 0308 0303 030A 0327
 alike æ=a ø=o ð=d þ=t ß=s
 others mixed
 
-sort 1 GERMAN
-
 sort 2 FRENCH
+like GERMAN
 # this is such a convention, too
 case upper
+
+# The letters of the following sorts are those of the collations of the Unicode
+# Common Locale Data Repository (CLDR), release 49.1.  Sorts with an X are like those
+# without it, and have the special cases that Oracle's documentation lists
+# (Database Globalization Support Guide, "Monolingual Linguistic Sorts").  So
+# letters of two characters, like ch, are only in these.
+
+sort 3 WEST_EUROPEAN
+sort 4 XWEST_EUROPEAN
+alike ß=ss
+sort 5 XGERMAN
+like GERMAN
+alike ß=ss
+sort 6 XGERMAN_S
+like XGERMAN
+characters 00-FF 1E9E
+alike ẞ=ss
+sort 7 GERMAN_DIN
+sort 8 XGERMAN_DIN
+alike ä=ae ö=oe ü=ue ß=ss
+sort 9 XGERMAN_DIN_S
+like XGERMAN_DIN
+alike ẞ=ss
+sort 10 SWISS
+sort 11 XSWISS
+alike ß=ss
+sort 12 XFRENCH
+like FRENCH
+sort 13 ITALIAN
+sort 14 SPANISH
+place n ñ
+sort 15 XSPANISH
+like SPANISH
+place c ch
+place l ll
+sort 16 CATALAN
+sort 17 XCATALAN
+alike æ=ae ß=ss
+sort 18 DANISH
+order a-i ı j-n ŋ o-t ŧ u-z
+case upper
+place z æ ø å
+alike þ=th ü=y ű=y ä=æ ö=ø ő=ø
+sort 19 XDANISH
+like DANISH
+alike aa=å ß=ss
+sort 20 NORWEGIAN
+order a-i ı j-n ŋ o-t ŧ u-z
+place z æ ø å
+alike þ=th ü=y ű=y ä=æ ę=æ ö=ø ő=ø œ=ø
+sort 21 SWEDISH
+order a-i ı j-n ŋ o-t ŧ u-z
+place z å ä ö
+alike þ=th ü=y ű=y æ=ä ę=ä ø=ö ő=ö œ=ö ô=ö
+sort 22 FINNISH
+order a-i ı j-z þ
+place þ å ä ö
+alike ŋ=n/0335 ŧ=t/0335 ü=y æ=ä ø=ö
+sort 23 ICELANDIC
+place a á
+place d ð
+place e é
+place ı í
+place o ó
+place u ú
+place y ý
+place þ æ ö å
+alike ä=æ ø=ö
+sort 24 DUTCH
+sort 25 XDUTCH
+alike ij=y
+sort 26 POLISH
+place a ą
+place c ć
+place e ę
+place l ł
+place n ń
+place o ó
+place s ś
+place z ź ż
+sort 27 CZECH
+place c č
+place r ř
+place s š
+place z ž
+sort 28 XCZECH
+like CZECH
+place h ch
+alike ß=ss
+sort 29 SLOVAK
+place a ä
+place c č
+place o ô
+place r ř
+place s š
+place z ž
+sort 30 XSLOVAK
+like SLOVAK
+place d dz dž
+place h ch
+alike ß=ss
+sort 31 SLOVENIAN
+place c č ć
+place d đ
+place s š
+place z ž
+sort 32 XSLOVENIAN
+like SLOVENIAN
+alike ß=ss
+sort 33 CROATIAN
+like SLOVENIAN
+sort 34 XCROATIAN
+like CROATIAN
+place d dž đ
+place l lj
+place n nj
+alike ß=ss
+sort 35 HUNGARIAN
+place o ö
+place u ü
+alike ő=ö ű=ü
+sort 36 XHUNGARIAN
+like HUNGARIAN
+place c cs
+place g gy
+place n ny
+place s sz
+place t ty
+place z zs
+alike ß=ss
+sort 37 ROMANIAN
+place a ă â
+place i î
+place s ş
+place t ţ
+alike ș=ş ț=ţ
+sort 38 ESTONIAN
+place s š z ž
+place w õ ä ö ü
+sort 39 LATVIAN
+# The vowels with a macron are letters of their own, as in the standard
+# LVS 24:1993 (Latvian language support for computers), which the CLDR follows
+# since release 45.
+place a ā
+place c č
+place e ē
+place g ģ
+place i y ī
+place k ķ
+place l ļ
+place n ņ
+place o ō
+place r ŗ
+place s š
+place u ū
+place z ž
+sort 40 LITHUANIAN
+order a-i ı j-n ŋ o-t ŧ u-x z þ
+place c č
+place s š
+place z ž
+# ę is before ė, ų before ū and į before y, after all other accents
+accents 0301 0300 0306 0302 030C 030A 0308 030B 0303 0307 0338 0327 0304 0335 0309 031B 0323 0326 0328 ė ū y ý ŷ ÿ
+alike y=i ý=i ŷ=i ÿ=i
+sort 41 TURKISH
+turkish yes
+place c ç
+place g ğ
+place h ı
+place o ö
+place s ş
+place u ü
+sort 42 XTURKISH
+like TURKISH
+alike æ=ae ß=ss
+sort 43 AZERBAIJANI
+like TURKISH
+characters 00-17F 18F 1A0-1A1 1AF-1B0 218-21B 259 1E9E
+place e ə
+place h x ı
+place k q
+place z w
+sort 44 XAZERBAIJANI
+like AZERBAIJANI
+sort 45 RUSSIAN
+characters 00-17F 400-45F 490-491 1E9E
+alphabet а-я
+alike ґ=г
+place д ђ
+place е є
+place з ѕ
+place и і
+place й ј
+place л љ
+place н њ
+place т ћ
+place ч џ
+sort 46 UKRAINIAN
+like RUSSIAN
+place г ґ
+place і ї
+sort 47 BULGARIAN
+like RUSSIAN
+sort 48 GREEK
+characters 00-17F 386-3CE 1E9E
+alphabet α-ρ σ-ω
+accents 0301 0300 0306 0302 030C 030A 0308 0308+0301 030B 0303 0307 0338 0327 0328 0304 0335 0309 031B 0323 0326
+alike ς=σ
+sort 49 HEBREW
+characters 00-17F 5D0-5EA 1E9E
+alphabet א ב ג ד ה ו ז ח ט י כ ל מ נ ס ע פ צ ק ר ש ת
+alike ך=כ ם=מ ן=נ ף=פ ץ=צ
+sort 50 VIETNAMESE
+characters 00-17F 1A0-1A1 1AF-1B0 1E9E 1EA0-1EF9
+accents 0300 0309 0303 0301 0323 0306 0302 030C 030A 0308 030B 0307 0338 0327 0328 0304 0335 031B 0326
+place a ă â
+place d đ
+place e ê
+place o ô ơ
+place u ư
+sort 51 INDONESIAN
+sort 52 MALAY
+sort 53 LATIN
+sort 54 ARABIC
+characters 00-17F 621-64A 660-669 1E9E
+# ة is before ت and ى before ي, and all forms of alef are at the place of hamza
+alphabet ء ب ة ث ج ح خ د ذ ر ز س ش ص ض ط ظ ع غ ف ق ك ل م ن ه و ى
+alike أ=ء ؤ=ء إ=ء ئ=ء ا=ء آ=ءء ت=ة ي=ى ٠=0 ١=1 ٢=2 ٣=3 ٤=4 ٥=5 ٦=6 ٧=7 ٨=8 ٩=9
+sort 55 BENGALI
+characters 00-17F 980-9FF 1E9E
+alphabet অ আ ই ঈ উ ঊ ঋ ৠ ঌ ৡ এ ঐ ও ঔ ং ঃ ঁ ক-ন প-র ৰ ল ৱ শ-হ ঽ া ি ী ু ূ ৃ ৄ ৢ ৣ ে ৈ ো ৌ ্
+accents 09BC 0301 0300 0306 0302 030C 030A 0308 030B 0303 0307 0338 0327 0328 0304 0335 0309 031B 0323 0326
+alike ড়=ড/09BC ঢ়=ঢ/09BC য়=য/09BC ৎ=ত্ ০=0 ১=1 ২=2 ৩=3 ৪=4 ৫=5 ৬=6 ৭=7 ৮=8 ৯=9
+sort 56 THAI_DICTIONARY
+characters 00-17F E01-E59 1E9E
+alphabet ก-ฮ ะ ั า ำ ิ-ู เ-ไ
+swap เแโใไ ก-ฮ
+alike ๅ=า ๐=0 ๑=1 ๒=2 ๓=3 ๔=4 ๕=5 ๖=6 ๗=7 ๘=8 ๙=9

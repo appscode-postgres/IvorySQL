@@ -68,13 +68,16 @@ typedef struct OraLanguage
 	int			local;			/* by this site */
 } OraLanguage;
 
-/* Values of NLS_SORT.  Indexes have the numbers, so they must not change. */
-typedef enum OraSort
-{
-	ORA_SORT_BINARY = 0,
-	ORA_SORT_GERMAN = 1,
-	ORA_SORT_FRENCH = 2,
-} OraSort;
+/*
+ * Values of NLS_SORT: 0 for BINARY or a number of nls_sort_rules.txt, and a bit
+ * for names with _CI or _AI.  Indexes have them, so they must not change.
+ */
+typedef int OraSort;
+
+#define ORA_SORT_BINARY	0
+#define ORA_SORT_CI		0x1000	/* the case doesn't count */
+#define ORA_SORT_AI		0x2000	/* nor do accents */
+#define ORA_SORT_NUMBER(sort) ((sort) & 0x0FFF)
 
 /*
  * What NLS_TERRITORY stands for; strings are in UTF-8.  See ora_write_date()
@@ -267,6 +270,7 @@ extern const char *ora_get_sort(int index);
 extern bool ora_sort_supported(void);
 extern OraSort ora_collation_sort(Oid collation);
 extern Node *ora_sort_key_expr(Node *arg, OraSort sort);
+extern Node *ora_sort_index_expr(Node *node);
 extern void ora_sort_aggref(Aggref *agg, OraSort sort);
 extern void ora_sort_windowfunc(WindowFunc *wfunc, OraSort sort);
 extern Query *ora_sort_query(Query *query, OraSort sort);

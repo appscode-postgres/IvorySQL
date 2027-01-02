@@ -143,9 +143,9 @@ HINT:  Use one of these: BOSNIA AND HERZEGOVINA, CROATIA, MONTENEGRO, SERBIA, SL
 ALTER SESSION SET NLS_NUMERIC_CHARACTERS = '1.';
 ERROR:  invalid value for parameter "nls_numeric_characters": "1."
 DETAIL:  These must be the decimal character and the group separator, two different characters that are not letters, digits or one of + - < >.
-ALTER SESSION SET NLS_SORT = BINARY_CI;
-ERROR:  value "binary_ci" of NLS_SORT is not supported
-DETAIL:  The supported values are BINARY, GERMAN and FRENCH.
+ALTER SESSION SET NLS_SORT = EBCDIC;
+ERROR:  value "ebcdic" of NLS_SORT is not supported
+DETAIL:  The supported values are in the view "V$NLS_VALID_VALUES".
 ALTER SESSION SET NLS_COMP = LINGUISTIC;
 ERROR:  value "linguistic" of NLS_COMP is not supported
 DETAIL:  The only supported value is "BINARY".
