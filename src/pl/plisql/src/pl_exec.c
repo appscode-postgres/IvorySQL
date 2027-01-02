@@ -458,6 +458,9 @@ static void exec_check_rw_parameter(PLiSQL_expr * expr, int paramid);
 static bool count_param_references(Node *node,
 								   count_param_references_context *context);
 static void exec_check_assignable(PLiSQL_execstate * estate, int dno);
+static inline bool simple_expr_in_use(PLiSQL_expr * expr);
+static inline bool revalidate_simple_expr(PLiSQL_execstate * estate,
+										  PLiSQL_expr * expr, bool in_use);
 static bool exec_eval_simple_expr(PLiSQL_execstate * estate,
 								  PLiSQL_expr * expr,
 								  Datum *result,
@@ -6454,6 +6457,11 @@ value_lobs(PLiSQL_execstate * estate, PLiSQL_expr * expr, Datum value,
 	if (isnull || (!lobs_used && expr->expr_simple_expr != NULL) ||
 		!plisql_can_have_lob(valtype))
 		return NULL;
+
+	/* The expression can have ended the transaction that kept its plan */
+	if (expr->expr_simple_expr != NULL &&
+		expr->expr_simple_plan_lxid != MyLocalTransactionId)
+		(void) revalidate_simple_expr(estate, expr, false);
 
 	/* An expression with a subquery returns only the value */
 	if (expr->expr_simple_expr == NULL)
@@ -13833,7 +13841,12 @@ exec_eval_expr(PLiSQL_execstate * estate,
 	estate->element_lobs_read = plisql_element_lobs_read;
 	estate->table_lobs_returned = table_lobs_returned;
 
-	/* A function gets the references of its arguments, and can return some */
+	/*
+	 * A function gets the references of its arguments, and can return some.  The
+	 * plan can have been replaced since the last time, and its tree with it.
+	 */
+	if (unlikely(lobs_used) && expr->expr_simple_expr != NULL)
+		(void) revalidate_simple_expr(estate, expr, simple_expr_in_use(expr));
 	if (unlikely(lobs_used) && expr->expr_simple_expr != NULL)
 	{
 		estate->routine_lobs_returned = routine_lobs_returned;
@@ -14207,75 +14220,24 @@ is_whole_object(PLiSQL_variable * target, TupleDesc tupdesc)
 		getBaseType(TupleDescAttr(tupdesc, 0)->atttypid) == getBaseType(rec->rectypeid);
 }
 
-/* ----------
- * exec_eval_simple_expr -		Evaluate a simple expression returning
- *								a Datum by directly calling ExecEvalExpr().
- *
- * If successful, store results into *result, *isNull, *rettype, *rettypmod
- * and return true.  If the expression cannot be handled by simple evaluation,
- * return false.
- *
- * Because we only store one execution tree for a simple expression, we
- * can't handle recursion cases.  So, if we see the tree is already busy
- * with an evaluation in the current xact, we just return false and let the
- * caller run the expression the hard way.  (Other alternatives such as
- * creating a new tree for a recursive call either introduce memory leaks,
- * or add enough bookkeeping to be doubtful wins anyway.)  Another case that
- * is covered by the expr_simple_in_use test is where a previous execution
- * of the tree was aborted by an error: the tree may contain bogus state
- * so we dare not re-use it.
- *
- * It is possible that we'd need to replan a simple expression; for example,
- * someone might redefine a SQL function that had been inlined into the simple
- * expression.  That cannot cause a simple expression to become non-simple (or
- * vice versa), but we do have to handle replacing the expression tree.
- *
- * Note: if pass-by-reference, the result is in the eval_mcontext.
- * It will be freed when exec_eval_cleanup is done.
- * ----------
- */
-static bool
-exec_eval_simple_expr(PLiSQL_execstate * estate,
-					  PLiSQL_expr * expr,
-					  Datum *result,
-					  bool *isNull,
-					  Oid *rettype,
-					  int32 *rettypmod)
+/* Is a call further up evaluating this expression in this transaction? */
+static inline bool
+simple_expr_in_use(PLiSQL_expr * expr)
 {
-	ExprContext *econtext = estate->eval_econtext;
+	return expr->expr_simple_in_use && expr->expr_simple_lxid == MyLocalTransactionId;
+}
+
+/*
+ * Make sure that the tree of a simple expression is that of a valid plan, and that
+ * we keep the plan until the end of the transaction.  Returns false if it isn't a
+ * simple one any more, or if it's in use by a caller of this routine and the plan
+ * isn't valid.  In the second case, the tree still exists.
+ */
+static inline bool
+revalidate_simple_expr(PLiSQL_execstate * estate, PLiSQL_expr * expr, bool in_use)
+{
 	LocalTransactionId curlxid = MyLocalTransactionId;
-	ParamListInfo paramLI;
-	void	   *save_setup_arg;
-	bool		need_snapshot;
-	bool		in_use;
-	ExprState  *exprstate;
-	Expr	   *save_running_expr;
 	MemoryContext oldcontext;
-	uint64		snapshot = 0;
-
-	/*
-	 * Forget it if expression wasn't simple before.
-	 */
-	if (expr->expr_simple_expr == NULL)
-		return false;
-
-	/*
-	 * If the expression is in use in the current xact, because this is a
-	 * recursive call, don't touch it.  We can use the same plan with our own
-	 * ExprState, if we don't have to replan.
-	 */
-	in_use = expr->expr_simple_in_use && expr->expr_simple_lxid == curlxid;
-
-	/*
-	 * Neither use the eval tree of another user, because that user can have
-	 * had other privileges on the functions.  The caller can run the plan in
-	 * the normal way.  That is rare enough, only code with the rights of the
-	 * invoker can be run by several users in one transaction.
-	 */
-	if (unlikely(expr->expr_simple_has_func) &&
-		expr->expr_simple_lxid == curlxid &&
-		expr->expr_simple_userid != GetUserId())
-		return false;
 
 	/*
 	 * Ensure that there's a portal-level snapshot, in case this simple
@@ -14380,6 +14342,81 @@ exec_eval_simple_expr(PLiSQL_execstate * estate,
 		/* Extract desired scalar expression from cached plan */
 		exec_save_simple_expr(expr, cplan);
 	}
+	return true;
+}
+
+/* ----------
+ * exec_eval_simple_expr -		Evaluate a simple expression returning
+ *								a Datum by directly calling ExecEvalExpr().
+ *
+ * If successful, store results into *result, *isNull, *rettype, *rettypmod
+ * and return true.  If the expression cannot be handled by simple evaluation,
+ * return false.
+ *
+ * Because we only store one execution tree for a simple expression, we
+ * can't handle recursion cases.  So, if we see the tree is already busy
+ * with an evaluation in the current xact, we just return false and let the
+ * caller run the expression the hard way.  (Other alternatives such as
+ * creating a new tree for a recursive call either introduce memory leaks,
+ * or add enough bookkeeping to be doubtful wins anyway.)  Another case that
+ * is covered by the expr_simple_in_use test is where a previous execution
+ * of the tree was aborted by an error: the tree may contain bogus state
+ * so we dare not re-use it.
+ *
+ * It is possible that we'd need to replan a simple expression; for example,
+ * someone might redefine a SQL function that had been inlined into the simple
+ * expression.  That cannot cause a simple expression to become non-simple (or
+ * vice versa), but we do have to handle replacing the expression tree.
+ *
+ * Note: if pass-by-reference, the result is in the eval_mcontext.
+ * It will be freed when exec_eval_cleanup is done.
+ * ----------
+ */
+static bool
+exec_eval_simple_expr(PLiSQL_execstate * estate,
+					  PLiSQL_expr * expr,
+					  Datum *result,
+					  bool *isNull,
+					  Oid *rettype,
+					  int32 *rettypmod)
+{
+	ExprContext *econtext = estate->eval_econtext;
+	LocalTransactionId curlxid = MyLocalTransactionId;
+	ParamListInfo paramLI;
+	void	   *save_setup_arg;
+	bool		need_snapshot;
+	bool		in_use;
+	ExprState  *exprstate;
+	Expr	   *save_running_expr;
+	MemoryContext oldcontext;
+	uint64		snapshot = 0;
+
+	/*
+	 * Forget it if expression wasn't simple before.
+	 */
+	if (expr->expr_simple_expr == NULL)
+		return false;
+
+	/*
+	 * If the expression is in use in the current xact, because this is a
+	 * recursive call, don't touch it.  We can use the same plan with our own
+	 * ExprState, if we don't have to replan.
+	 */
+	in_use = simple_expr_in_use(expr);
+
+	/*
+	 * Neither use the eval tree of another user, because that user can have
+	 * had other privileges on the functions.  The caller can run the plan in
+	 * the normal way.  That is rare enough, only code with the rights of the
+	 * invoker can be run by several users in one transaction.
+	 */
+	if (unlikely(expr->expr_simple_has_func) &&
+		expr->expr_simple_lxid == curlxid &&
+		expr->expr_simple_userid != GetUserId())
+		return false;
+
+	if (!revalidate_simple_expr(estate, expr, in_use))
+		return false;
 
 	/*
 	 * Pass back previously-determined result type.
@@ -14839,8 +14876,12 @@ plisql_param_compile(ParamListInfo params, Param *param,
 		 * the calling function's namespace) is only meaningful when the datum
 		 * isn't package-qualified; otherwise a coincidental numeric match
 		 * causes it to read an unrelated local variable at runtime.
+		 *
+		 * A simple expression can also be run as a query, with another tree, see
+		 * exec_eval_simple_expr().  The optimization is only for its own tree.
 		 */
-		if (isvarlena && dno == expr->target_param && expr->expr_simple_expr &&
+		if (isvarlena && dno == expr->target_param &&
+			expr->expr_simple_expr && state->expr == expr->expr_simple_expr &&
 			!OidIsValid(((PLiSQL_var *) datum)->pkgoid))
 			scratch.d.cparam.paramfunc = plisql_param_eval_var_check;
 		else if (isvarlena)
