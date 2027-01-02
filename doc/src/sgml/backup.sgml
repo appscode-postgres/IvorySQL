@@ -236,6 +236,13 @@ psql -X -f <replaceable class="parameter">dumpfile</replaceable> postgres
     This is necessary to fully backup the cluster if running the
     <application>pg_dump</application> command on individual databases.
    </para>
+
+   <para>
+    Configuration files aren't in the dump.  In Oracle mode, copy the file
+    <filename>ora_nls.conf</filename> to the data directory of the new server
+    before you restore the dump, if it has definitions: settings of databases and
+    roles can have the names of its languages and territories.
+   </para>
   </sect2>
 
   <sect2 id="backup-dump-large">

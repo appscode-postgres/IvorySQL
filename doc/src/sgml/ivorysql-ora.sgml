@@ -1462,7 +1462,9 @@ MIDDLE EARTH | numeric_characters | "; "
    <para>
     Like <filename>pg_hba.conf</filename>, the file belongs to one server: copy it
     to standby servers that are set up in another way than with a base backup,
-    and to the new cluster when you use <xref linkend="pgupgrade"/>.  Change it
+    and to the new server before you restore a dump of
+    <xref linkend="app-pg-dumpall"/>.  <xref linkend="pgupgrade"/> copies it if
+    that of the new cluster has no definitions.  Change it
     before you make indexes, constraints or generated columns that depend on a
     conversion with an explicit <literal>NLS_DATE_LANGUAGE</literal>.  If you
     change the names of that language later, these must be made again.

@@ -533,6 +533,11 @@ MultiXactOffset rewrite_multixacts(MultiXactId from_multi, MultiXactId to_multi)
 /* char_indexes.c */
 void		check_for_char_indexes(ClusterInfo *cluster, bool check_mode);
 
+/* nls_file.c */
+
+void		check_nls_file(void);
+void		copy_nls_file(void);
+
 /* number_text.c */
 void		check_for_number_text(ClusterInfo *cluster);
 void		invalidate_number_text(ClusterInfo *cluster);
