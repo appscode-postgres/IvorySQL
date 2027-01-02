@@ -72,6 +72,7 @@ LockTableCommand(LockStmt *lockstmt)
 {
 	TimestampTz save_deadline = LockWaitDeadline;
 
+	MyXactFlags |= XACT_FLAGS_OPEN;
 	if (lockstmt->waitTimeout <= 0)
 	{
 		LockTables(lockstmt);

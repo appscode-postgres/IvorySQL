@@ -137,6 +137,7 @@ ExecSetVariableStmt(VariableSetStmt *stmt, bool isTopLevel)
 				};
 
 				WarnNoTransactionBlock(isTopLevel, "SET TRANSACTION");
+				MyXactFlags |= XACT_FLAGS_OPEN;
 
 				foreach(head, stmt->args)
 				{

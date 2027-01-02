@@ -7959,3 +7959,33 @@ CommandIdWasUsed(void)
 {
 	return currentCommandIdUsed;
 }
+
+/*
+ * TransactionIsOpen
+ *
+ * Has the transaction block of the client something to commit or to roll back?
+ *
+ * In Oracle, a transaction begins with the first statement that changes or locks
+ * something, or could do so, and drivers tell programs whether there is one.  The
+ * transaction block of the client can have begun before that, or be there after a
+ * routine has committed.
+ *
+ * This can also be true if all that was done has been undone, or for nextval().
+ */
+bool
+TransactionIsOpen(void)
+{
+	if (!IsTransactionBlock())
+		return false;
+	if (IsAbortedTransactionBlockState() ||
+		(MyXactFlags & XACT_FLAGS_OPEN) != 0 ||
+		TransactionIdIsValid(GetTopTransactionIdIfAny()) ||
+		(IsolationUsesXactSnapshot() && FirstSnapshotSet))
+		return true;
+	for (TransactionState s = CurrentTransactionState; s != NULL; s = s->parent)
+	{
+		if (s->name != NULL)
+			return true;
+	}
+	return false;
+}
