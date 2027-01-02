@@ -1674,7 +1674,7 @@ function_kind(Form_pg_proc proc)
 		return 0;
 
 	argtype = proc->proargtypes.values[0];
-	if (strcmp(name, "nlssort") == 0)
+	if (strcmp(name, "nlssort") == 0 || strcmp(name, "_nlssort_char") == 0)
 		return proc->pronargs == 1 ? NLS_ORDER : 0;
 	if (strcmp(name, "to_char") == 0)
 	{

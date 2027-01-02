@@ -269,7 +269,7 @@ SELECT parameter, count(*) AS n FROM v$nls_valid_values WHERE isdeprecated = 'FA
 --------------+-----
  CHARACTERSET |   1
  LANGUAGE     |  84
- SORT         | 171
+ SORT         | 252
  TERRITORY    | 159
 (4 rows)
 
