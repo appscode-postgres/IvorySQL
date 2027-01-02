@@ -39,6 +39,9 @@
 /* Keys have the length that they have in Oracle at most */
 #define MAX_KEY_LENGTH 2000
 
+/* Characters that unicode_normalize() gets at once, as it's slow with many marks */
+#define MAX_DECOMPOSED_PART 32
+
 typedef struct UcaRange
 {
 	uint32		first;			/* the first character */
@@ -310,6 +313,124 @@ add_elements(KeyBuilder *key, const uint32 *elements, int nelements,
 }
 
 /*
+ * The characters of a string, decomposed and with the marks in canonical order
+ * (NFD).  They are read letter by letter when they are needed, as most of a long
+ * string doesn't get into the key.
+ */
+typedef struct CharReader
+{
+	const unsigned char *next;	/* what isn't read yet */
+	const unsigned char *end;
+	char32_t   *chars;			/* 0 if it was part of a letter before it */
+	uint8	   *classes;		/* their combining classes */
+	int		   *same;			/* how many marks with the same class are here */
+	int			nchars;
+	int			allocated;
+} CharReader;
+
+static void
+append_char(CharReader *reader, char32_t c)
+{
+	if (reader->nchars == reader->allocated)
+	{
+		reader->allocated *= 2;
+		reader->chars = repalloc_array(reader->chars, char32_t, reader->allocated);
+		reader->classes = repalloc_array(reader->classes, uint8, reader->allocated);
+		reader->same = repalloc_array(reader->same, int, reader->allocated);
+	}
+	reader->chars[reader->nchars] = c;
+	reader->classes[reader->nchars] = combining_class(c);
+	reader->same[reader->nchars++] = 1;
+}
+
+/* Sort marks by their class, and keep the order of those with the same one */
+static void
+sort_marks(CharReader *reader, int start, int end)
+{
+	int			places[256] = {0};
+	char32_t   *chars;
+	int			place = start;
+
+	for (int i = start; i < end; i++)
+		places[reader->classes[i]]++;
+	for (int class = 0; class < 256; class++)
+	{
+		int			n = places[class];
+
+		places[class] = place;
+		place += n;
+	}
+	chars = palloc_array(char32_t, end - start);
+	memcpy(chars, reader->chars + start, (end - start) * sizeof(char32_t));
+	for (int i = 0; i < end - start; i++)
+	{
+		uint8		class = combining_class(chars[i]);
+		int			to = places[class]++;
+
+		reader->chars[to] = chars[i];
+		reader->classes[to] = class;
+	}
+	pfree(chars);
+}
+
+/* Read a character and the marks after it.  Returns false at the end. */
+static bool
+read_letter(CharReader *reader)
+{
+	char32_t	part[MAX_DECOMPOSED_PART + 1];
+	int			npart = 0;
+	int			start = reader->nchars;
+
+	if (reader->next >= reader->end)
+		return false;
+	do
+	{
+		char32_t	c = utf8_to_unicode(reader->next);
+
+		CHECK_FOR_INTERRUPTS();
+		reader->next += pg_utf_mblen(reader->next);
+		if (c < 0xC0)
+			append_char(reader, c);
+		else
+			part[npart++] = c;
+
+		c = reader->next < reader->end ? utf8_to_unicode(reader->next) : 0;
+		/* Three vowel signs of Tibetan have the class 0, but are two marks */
+		if (combining_class(c) == 0 && c != 0x0F73 && c != 0x0F75 && c != 0x0F81)
+			c = 0;
+		if (npart > 0 && (c == 0 || npart == MAX_DECOMPOSED_PART))
+		{
+			char32_t   *decomposed;
+
+			part[npart] = 0;
+			decomposed = unicode_normalize(UNICODE_NFD, part);
+			for (int i = 0; decomposed[i] != 0; i++)
+				append_char(reader, decomposed[i]);
+			pfree(decomposed);
+			npart = 0;
+		}
+		if (c == 0)
+			break;
+	} while (true);
+
+	/* Put the marks in order, unless the function above has seen all of them */
+	for (int i = start, first = start; i <= reader->nchars; i++)
+	{
+		if (i < reader->nchars && reader->classes[i] != 0)
+			continue;
+		if (i - first > 1)
+			sort_marks(reader, first, i);
+		first = i + 1;
+	}
+	for (int i = reader->nchars - 2; i >= start; i--)
+	{
+		if (reader->classes[i] == reader->classes[i + 1])
+			reader->same[i] = reader->same[i + 1] + 1;
+	}
+	return true;
+}
+
+/*
  * Make the key of a string in UTF-8.
  */
 bytea *
@@ -317,50 +438,54 @@ ora_uca_sort_key(const char *str, int len, OraSort sort)
 {
 	int			number = ORA_SORT_NUMBER(sort);
 	const UcaTable *table = &uca_tables[number - FIRST_UCA_SORT];
-	const unsigned char *p = (const unsigned char *) str;
-	const unsigned char *end = p + len;
 	KeyBuilder *key = palloc(sizeof(KeyBuilder));
-	char32_t   *chars;
-	int			nchars = 0;
+	CharReader	reader;
 	int			strength = ORA_SORT_STRENGTH(sort);
 	bytea	   *result;
 	uint8	   *dest;
 	int			size;
 
-	/* Decompose the characters, except those that the table doesn't know */
-	chars = palloc((len + 1) * sizeof(char32_t));
-	while (p < end)
-	{
-		chars[nchars++] = utf8_to_unicode(p);
-		p += pg_utf_mblen(p);
-	}
-	chars[nchars] = 0;
-	for (int i = 0; i < nchars; i++)
-	{
-		if (chars[i] >= 0xC0)
-		{
-			char32_t   *decomposed = unicode_normalize(UNICODE_NFD, chars);
-
-			pfree(chars);
-			chars = decomposed;
-			for (nchars = 0; chars[nchars] != 0; nchars++)
-				;
-			break;
-		}
-	}
+	reader.next = (const unsigned char *) str;
+	reader.end = reader.next + len;
+	reader.nchars = 0;
+	reader.allocated = 64;
+	reader.chars = palloc_array(char32_t, reader.allocated);
+	reader.classes = palloc_array(uint8, reader.allocated);
+	reader.same = palloc_array(int, reader.allocated);
 
 	key->nprimary = key->nsecondary = key->ntertiary = key->nrest = 0;
 	key->skipped = 0;
 	key->after_variable = false;
 
-	for (int i = 0; i < nchars;)
+	for (int i = 0;;)
 	{
-		char32_t	letter[MAX_LETTER_CHARS] = {chars[i]};
+		char32_t	letter[MAX_LETTER_CHARS] = {0};
 		const UcaContraction *found = NULL;
 		const uint32 *elements;
 		uint32		space[2];
 		int			nelements;
 		int			n = 1;
+		char32_t   *chars;
+		int			nchars;
+
+		CHECK_FOR_INTERRUPTS();
+
+		/* Forget what is done if that is most of it */
+		if (i > 1024 && i > reader.nchars - i)
+		{
+			reader.nchars -= i;
+			memmove(reader.chars, reader.chars + i, reader.nchars * sizeof(char32_t));
+			memmove(reader.classes, reader.classes + i, reader.nchars * sizeof(uint8));
+			memmove(reader.same, reader.same + i, reader.nchars * sizeof(int));
+			i = 0;
+		}
+		while (reader.nchars - i < MAX_LETTER_CHARS && read_letter(&reader))
+			;
+		if (i >= reader.nchars)
+			break;
+		chars = reader.chars;
+		nchars = reader.nchars;
+		letter[0] = chars[i];
 
 		if (chars[i] == 0)
 		{
@@ -391,34 +516,34 @@ ora_uca_sort_key(const char *str, int len, OraSort sort)
 			for (int j = n; j < MAX_LETTER_CHARS; j++)
 				letter[j] = 0;
 
-			/* Marks can belong to it even if there are others between them */
+			/*
+			 * Marks can belong to it even if there are others between them.  Of
+			 * those with the same class only the first one can, as it blocks the
+			 * others.
+			 */
 			if (n < MAX_LETTER_CHARS)
 			{
-				int			last_class = 0;
 				int			used = n;
 
-				for (int j = i + n; j < nchars && used < MAX_LETTER_CHARS; j++)
+				for (int j = i + n; j < nchars && used < MAX_LETTER_CHARS;)
 				{
-					uint8		class = chars[j] != 0 ? combining_class(chars[j]) : 0;
+					const UcaContraction *longer;
 
-					if (class == 0)
+					if (chars[j] == 0 || reader.classes[j] == 0)
 						break;
-					if (class != last_class)
+					letter[used] = chars[j];
+					longer = find_contraction(table, letter);
+					if (longer != NULL)
 					{
-						const UcaContraction *longer;
-
-						letter[used] = chars[j];
-						longer = find_contraction(table, letter);
-						if (longer != NULL)
-						{
-							found = longer;
-							used++;
-							chars[j] = 0;
-							continue;
-						}
-						letter[used] = 0;
+						found = longer;
+						used++;
+						chars[j++] = 0;
 					}
-					last_class = class;
+					else
+					{
+						letter[used] = 0;
+						j += reader.same[j];
+					}
 				}
 			}
 		}
@@ -434,7 +559,9 @@ ora_uca_sort_key(const char *str, int len, OraSort sort)
 			break;
 		i += n;
 	}
-	pfree(chars);
+	pfree(reader.chars);
+	pfree(reader.classes);
+	pfree(reader.same);
 
 	size = key->nprimary + 2 + key->nsecondary + 1 + key->ntertiary + 1 + key->nrest + 2;
 	result = palloc(VARHDRSZ + size);
