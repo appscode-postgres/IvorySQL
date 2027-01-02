@@ -2174,6 +2174,115 @@ COMMIT;                               -- there are two rows
   </para>
  </sect2>
 
+ <sect2 id="ivorysql-ora-name-case">
+  <title>Upper and Lower Case in Names</title>
+
+  <para>
+   In Oracle mode, a name without double quotes is the same in upper and lower
+   case, also with letters outside <acronym>ASCII</acronym>.  This holds for the
+   names of tables, columns, functions, variables, roles, databases and everything
+   else, in statements, in strings with names, as for <type>regclass</type>,
+   <literal>DBMS_ASSERT</literal> or <command>EXECUTE IMMEDIATE</command>, in the
+   commands of <application>psql</application>, and for the names of the role and
+   the database at the login:
+<programlisting>
+CREATE TABLE Kunden (Größe NUMBER);
+SELECT GRÖßE, größe FROM kunden;
+SELECT column_name FROM user_tab_columns WHERE column_name = 'GRÖßE';
+</programlisting>
+   In <productname>PostgreSQL</productname> mode only the letters A to Z are
+   converted.
+  </para>
+
+  <para>
+   Two names are the same if the upper case of each of their characters is the
+   same in Unicode.  The locale of the database has no influence.  In particular:
+  </para>
+
+  <itemizedlist>
+   <listitem>
+    <para>
+     The German <literal>ß</literal> has no upper case that is a single character,
+     so <literal>GRÖSSE</literal> is another name than <literal>Größe</literal>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     The upper case of the Turkish <literal>ı</literal> is <literal>I</literal>,
+     so in a name it is the same as <literal>i</literal>.  The letter
+     <literal>İ</literal> is not the same as <literal>i</literal> or
+     <literal>I</literal>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     Both forms of the Greek small sigma, <literal>σ</literal> and
+     <literal>ς</literal>, are the same.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     A few letters whose upper and lower case have different lengths in
+     <acronym>UTF-8</acronym>, such as <literal>Ⱥ</literal>, are not converted, nor
+     are letters whose upper or lower case is missing in the encoding of the
+     database, such as <literal>ÿ</literal> in <literal>LATIN1</literal>.  In a
+     database with the encoding <literal>SQL_ASCII</literal> only the letters A to
+     Z are converted.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     The names of roles and databases are converted at the login if the client
+     sends them in <acronym>UTF-8</acronym>.  In another encoding, only the letters
+     A to Z are.
+    </para>
+   </listitem>
+  </itemizedlist>
+
+  <para>
+   Older versions only converted the letters A to Z.  There,
+   <literal>GRÖßE</literal> without double quotes was stored as
+   <literal>grÖße</literal>.  Such a name stays as it is, also with
+   <application>pg_dump</application>, <application>pg_dumpall</application> and
+   <application>pg_upgrade</application>, but it is only found in double quotes now:
+   <literal>"grÖße"</literal>.  Views, constraints and the like are not affected,
+   while functions and applications that use the name without double quotes no longer
+   find it.  If there is also the name <literal>größe</literal>, they find this one
+   instead.  A role <literal>jÜrgen</literal> can only log in with exactly this name.
+  </para>
+
+  <para>
+   <application>pg_upgrade</application> shows a warning and writes these names
+   to the file <filename>identifier_names.txt</filename>, also with
+   <option>--check</option>.  In a database with the encoding
+   <literal>UTF8</literal>, this query finds the names of tables, views and columns;
+   <structfield>same</structfield> tells how many names become the same, of which
+   only one can be used without double quotes:
+<programlisting>
+SET ivorysql.compatible_mode = pg;
+WITH names AS (
+  SELECT relnamespace::regnamespace::text AS container, relname::text AS name
+    FROM pg_class
+  UNION ALL
+  SELECT attrelid::regclass::text, attname::text
+    FROM pg_attribute WHERE attnum &gt; 0 AND NOT attisdropped
+), converted AS (
+  SELECT *, lower(upper(name COLLATE pg_c_utf8)) COLLATE "C" AS new_name FROM names
+    WHERE name !~ '[A-Z]'
+), counted AS (
+  SELECT *, count(*) OVER (PARTITION BY container, new_name) AS same FROM converted
+)
+SELECT container, name, new_name, same FROM counted WHERE name &lt;&gt; new_name;
+</programlisting>
+   It also finds names with <literal>İ</literal> and the other letters that are not
+   converted, which can stay.  Give the others their new name:
+<programlisting>
+ALTER TABLE "grÖße" RENAME TO größe;
+ALTER USER "jÜrgen" RENAME TO Jürgen;
+</programlisting>
+  </para>
+ </sect2>
+
  <sect2 id="ivorysql-ora-lock-rows">
   <title><literal>FOR UPDATE WAIT</literal> and <literal>FOR UPDATE OF</literal></title>
 

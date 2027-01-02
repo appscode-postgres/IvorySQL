@@ -574,7 +574,7 @@ quoted_identifier(const char *name, int len)
 {
 	if (enable_case_switch && !identifier_case_from_pg_dump)
 	{
-		if (identifier_case_switch == LOWERCASE && is_all_upper(name, len))
+		if (identifier_case_switch == LOWERCASE && identifier_is_upper(name, len))
 			return downcase_identifier(name, len, true, true);
 		if (identifier_case_switch == INTERCHANGE)
 			return identifier_case_transform(name, len);

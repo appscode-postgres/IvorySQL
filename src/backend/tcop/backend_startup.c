@@ -20,6 +20,7 @@
 
 #include "access/xlog.h"
 #include "access/xlogrecovery.h"
+#include "common/ident_fold.h"
 #include "common/ip.h"
 #include "common/string.h"
 #include "libpq/libpq.h"
@@ -546,6 +547,54 @@ reject:
 }
 
 /*
+ * The case of the letters in the names of databases and roles that a client
+ * sends, in Oracle mode.  The encoding of these names isn't known, since each
+ * database can have another one, but text with letters outside ASCII is hardly
+ * ever valid UTF-8 if it isn't meant to be that.
+ */
+static char *
+fold_login_name(const char *name, bool upper)
+{
+	char	   *result = pstrdup(name);
+	int			len = strlen(result);
+
+	if (pg_encoding_verifymbstr(PG_UTF8, result, len) == len)
+		result[ident_fold_utf8(result, len, upper)] = '\0';
+	else
+	{
+		for (char *p = result; *p; p++)
+		{
+			if (!IS_HIGHBIT_SET(*p))
+				*p = (char) ident_fold_char((unsigned char) *p, upper);
+		}
+	}
+	return result;
+}
+
+static bool
+is_upper_login_name(const char *name)
+{
+	char	   *upper = fold_login_name(name, true);
+	bool		result = strcmp(upper, name) == 0;
+
+	pfree(upper);
+	return result;
+}
+
+/* See identifier_case_transform */
+static char *
+interchange_login_name(const char *name)
+{
+	char	   *lower = fold_login_name(name, false);
+
+	if (is_upper_login_name(name))
+		return lower;
+	if (strcmp(lower, name) == 0)
+		return fold_login_name(name, true);
+	return pstrdup(name);
+}
+
+/*
  * Read a client's startup packet and do something according to it.
  *
  * Returns STATUS_OK or STATUS_ERROR, or might call ereport(FATAL) and
@@ -863,9 +912,9 @@ retry:
 				if (DB_ORACLE == database_mode && database_name != NULL)
 				{
 					if (identifier_case_switch == LOWERCASE &&
-						is_all_upper(database_name, strlen(database_name)))
+						is_upper_login_name(database_name))
 					{
-						port->database_name = down_character(database_name, strlen(database_name));
+						port->database_name = fold_login_name(database_name, false);
 						pfree(database_name);
 					}
 					else if (identifier_case_switch == INTERCHANGE)
@@ -878,7 +927,7 @@ retry:
 							char  *casename;
 
 							/* delete the double quote */
-							casename = identifier_case_transform(database_name, strlen(database_name));
+							casename = interchange_login_name(database_name);
 							result = (char *) palloc(strlen(database_name) + 1);
 							length = 0;
 							for (cp = casename; *cp != '\0'; cp++)
@@ -894,9 +943,9 @@ retry:
 							pfree(database_name);
 							pfree(casename);
 						}
-						else if (is_all_upper(database_name, strlen(database_name)))
+						else if (is_upper_login_name(database_name))
 						{
-							port->database_name = down_character(database_name, strlen(database_name));
+							port->database_name = fold_login_name(database_name, false);
 							pfree(database_name);
 						}
 						else
@@ -916,9 +965,9 @@ retry:
 				if (DB_ORACLE == database_mode && user_name != NULL)
 				{
 					if (identifier_case_switch == LOWERCASE &&
-						is_all_upper(user_name, strlen(user_name)))
+						is_upper_login_name(user_name))
 					{
-						port->user_name = down_character(user_name, strlen(user_name));
+						port->user_name = fold_login_name(user_name, false);
 						pfree(user_name);
 					}
 					else if (identifier_case_switch == INTERCHANGE)
@@ -931,7 +980,7 @@ retry:
 							char  *result;
 
 							/* delete the double quote */
-							casename = identifier_case_transform(user_name, strlen(user_name));
+							casename = interchange_login_name(user_name);
 							result = (char *) palloc(strlen(user_name) + 1);
 							length = 0;
 							for (cp = casename; *cp != '\0'; cp++)
@@ -947,9 +996,9 @@ retry:
 							pfree(user_name);
 							pfree(casename);
 						}
-						else if (is_all_upper(user_name, strlen(user_name)))
+						else if (is_upper_login_name(user_name))
 						{
-							port->user_name = down_character(user_name, strlen(user_name));
+							port->user_name = fold_login_name(user_name, false);
 							pfree(user_name);
 						}
 						else

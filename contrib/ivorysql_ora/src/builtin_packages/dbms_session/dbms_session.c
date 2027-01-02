@@ -28,6 +28,7 @@
  *-------------------------------------------------------------------------
  */
 #include "postgres.h"
+#include "parser/scansup.h"
 
 #include "commands/contextcmds.h"
 #include "fmgr.h"
@@ -124,8 +125,6 @@ dbms_session_init(void)
 static void
 make_key(CtxKey *key, const char *ns, const char *attr)
 {
-	int			i;
-
 	if (strlen(ns) >= DBMS_SESSION_NAME_LEN)
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
@@ -139,10 +138,8 @@ make_key(CtxKey *key, const char *ns, const char *attr)
 
 	/* MemSet first: HASH_BLOBS compares the whole struct as bytes. */
 	MemSet(key, 0, sizeof(CtxKey));
-	for (i = 0; ns[i] != '\0'; i++)
-		key->namespace[i] = pg_toupper((unsigned char) ns[i]);
-	for (i = 0; attr[i] != '\0'; i++)
-		key->attribute[i] = pg_toupper((unsigned char) attr[i]);
+	strcpy(key->namespace, upcase_identifier(ns, strlen(ns), false, false));
+	strcpy(key->attribute, upcase_identifier(attr, strlen(attr), false, false));
 }
 
 /*
@@ -210,9 +207,7 @@ clear_namespace(const char *ns)
 	 */
 	if (strlen(ns) >= DBMS_SESSION_NAME_LEN)
 		return;
-	for (i = 0; ns[i] != '\0'; i++)
-		ns_up[i] = pg_toupper((unsigned char) ns[i]);
-	ns_up[i] = '\0';
+	strcpy(ns_up, upcase_identifier(ns, strlen(ns), false, false));
 
 	victims = (CtxKey *) palloc(sizeof(CtxKey) * nentries);
 

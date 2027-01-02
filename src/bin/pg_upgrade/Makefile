@@ -22,6 +22,7 @@ OBJS = \
 	exec.o \
 	file.o \
 	function.o \
+	identifier_names.o \
 	info.o \
 	multixact_read_v18.o \
 	multixact_rewrite.o \

@@ -21,6 +21,8 @@
  *-------------------------------------------------------------------------
  */
 #include "postgres_fe.h"
+#include "mb/pg_wchar.h"
+#include "common/ident_fold.h"
 
 #include <ctype.h>
 
@@ -745,8 +747,8 @@ ora_psql_scan_slash_command_end(PsqlScanState state)
  * but not longer.
  *
  * If downcase is true then non-quoted letters are folded to lower case.
- * Ideally this behavior will match the backend's downcase_identifier();
- * but note that it could differ if LC_CTYPE is different in the frontend.
+ * This behavior matches the backend's downcase_identifier() if the encoding of
+ * the client is UTF-8.  With others, only the letters of ASCII are converted.
  *
  * Note that a string like FOO"BAR"BAZ will be converted to fooBARbaz;
  * this is somewhat inconsistent with the SQL spec, which would have us
@@ -777,9 +779,21 @@ ora_dequote_downcase_identifier(char *str, bool downcase, int encoding)
 		}
 		else
 		{
+			int			len = PQmblenBounded(cp, encoding);
+
 			if (downcase && !inquotes)
-				*cp = pg_tolower((unsigned char) *cp);
-			cp += PQmblenBounded(cp, encoding);
+			{
+				if (encoding == PG_UTF8 && IS_HIGHBIT_SET(*cp))
+				{
+					int			newlen = ident_fold_utf8(cp, len, false);
+
+					memmove(cp + newlen, cp + len, strlen(cp + len) + 1);
+					len = newlen;
+				}
+				else
+					*cp = pg_tolower((unsigned char) *cp);
+			}
+			cp += len;
 		}
 	}
 }
