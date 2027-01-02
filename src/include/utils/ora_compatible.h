@@ -62,4 +62,14 @@ extern int       bootstrap_database_mode;
 
 extern int	enter_oracle_mode(void);
 extern void leave_oracle_mode(int nestlevel);
+/* What a comparison of values does if they contain objects, see rowtypes.c */
+typedef enum OraObjectComparison
+{
+	ORA_COMPARES_NO_OBJECTS,
+	ORA_COMPARES_OBJECTS,		/* only their attributes */
+	ORA_COMPARES_WITH_METHODS,	/* runs a MAP or ORDER method */
+} OraObjectComparison;
+
+extern OraObjectComparison ora_object_comparison(Oid type, bool *eq, bool *lt);
+
 #endif							/* ORA_COMPATIBLE_H */

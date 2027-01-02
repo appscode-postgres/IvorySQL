@@ -987,6 +987,69 @@ record_send(PG_FUNCTION_ARGS)
 
 
 /*
+ * ora_object_comparison
+ *
+ * What does a comparison of values of this type do, if they are or contain objects
+ * of Oracle's object types?
+ *
+ * The type cache says that any object type can be compared, and the functions
+ * above and below raise an error if it has neither a MAP nor an ORDER method, as
+ * that is what a query should get.  ANALYZE has to know before: then such objects
+ * have no order, and are only equal if all of their attributes are.
+ *
+ * If *eq or *lt are false on entry, they stay so.
+ */
+OraObjectComparison
+ora_object_comparison(Oid type, bool *eq, bool *lt)
+{
+	OraObjectComparison result = ORA_COMPARES_NO_OBJECTS;
+	Oid			elemtype;
+	Oid			relid;
+	TupleDesc	tupdesc;
+	bool		is_object;
+	bool		is_order;
+
+	check_stack_depth();
+
+	type = getBaseType(type);
+	elemtype = get_base_element_type(type);
+	if (OidIsValid(elemtype))
+		return ora_object_comparison(elemtype, eq, lt);
+
+	relid = get_typ_typrelid(type);
+	if (!OidIsValid(relid))
+		return result;
+
+	is_object = get_typisobject(type);
+	if (is_object)
+	{
+		if (GetObjectTypeComparisonMethod(type, &is_order) != NULL)
+			return ORA_COMPARES_WITH_METHODS;
+		*lt = false;
+		result = ORA_COMPARES_OBJECTS;
+	}
+
+	tupdesc = lookup_rowtype_tupdesc(type, -1);
+	for (int i = 0; i < tupdesc->natts; i++)
+	{
+		Form_pg_attribute att = TupleDescAttr(tupdesc, i);
+		OraObjectComparison field;
+
+		if (att->attisdropped)
+			continue;
+		field = ora_object_comparison(att->atttypid, eq, lt);
+		result = Max(result, field);
+
+		/* The type cache has looked at the fields of other composite types */
+		if (is_object && *eq &&
+			!OidIsValid(lookup_type_cache(att->atttypid, TYPECACHE_EQ_OPR)->eq_opr))
+			*eq = false;
+	}
+	ReleaseTupleDesc(tupdesc);
+	return result;
+}
+
+/*
  * record_cmp()
  * Internal comparison function for records.
  *
