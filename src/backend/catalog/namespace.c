@@ -1022,7 +1022,9 @@ OraConstructorGetTypid(const char *name, bool check_routines, int *pathpos)
 	tuple = SearchSysCache1(TYPEOID, ObjectIdGetDatum(typid));
 	if (!HeapTupleIsValid(tuple))
 		elog(ERROR, "cache lookup failed for type %u", typid);
-	if (found)
+	if (found &&
+		!TypeComesLast(((Form_pg_type) GETSTRUCT(tuple))->typnamespace,
+					   ((Form_pg_type) GETSTRUCT(tuple))->typcollkind))
 		namespaceId = ((Form_pg_type) GETSTRUCT(tuple))->typnamespace;
 	found = ((Form_pg_type) GETSTRUCT(tuple))->typisdefined &&
 		(((Form_pg_type) GETSTRUCT(tuple))->typisobject ||
@@ -1361,12 +1363,14 @@ TypenameGetTypid(const char *typname)
  *		Try to resolve an unqualified datatype name.
  *		Returns OID if type found in search path, else InvalidOid.
  *
- * This is essentially the same as RelnameGetRelid.
+ * This is essentially the same as RelnameGetRelid, except for the types that
+ * come last, see TypeComesLast().
  */
 Oid
 TypenameGetTypidExtended(const char *typname, bool temp_ok)
 {
 	Oid			typid;
+	Oid			last = InvalidOid;
 	ListCell   *l;
 
 	recomputeNamespacePath();
@@ -1382,12 +1386,55 @@ TypenameGetTypidExtended(const char *typname, bool temp_ok)
 								PointerGetDatum(typname),
 								ObjectIdGetDatum(namespaceId));
 		if (OidIsValid(typid))
+		{
+			if (namespaceId == PG_SYS_NAMESPACE && compatible_db == ORA_PARSER)
+			{
+				HeapTuple	tuple = SearchSysCache1(TYPEOID,
+													ObjectIdGetDatum(typid));
+				bool		comes_last;
+
+				if (!HeapTupleIsValid(tuple))
+					elog(ERROR, "cache lookup failed for type %u", typid);
+				comes_last = TypeComesLast(namespaceId,
+										   ((Form_pg_type) GETSTRUCT(tuple))->typcollkind);
+				ReleaseSysCache(tuple);
+				if (comes_last)
+				{
+					last = typid;
+					continue;
+				}
+			}
 			return SynonymHidesObject(typname, namespaceId) ?
 				InvalidOid : typid;
+		}
 	}
+
+	/* Synonyms come after the schemas, but before these types */
+	if (OidIsValid(last) && !SynonymExists(typname))
+		return last;
 
 	/* Not found in path */
 	return InvalidOid;
+}
+
+/*
+ * TypeComesLast
+ *		Is this a type that is only used if the search path has no other one of
+ *		that name?
+ *
+ * Programs have their own collection types with the names of those in the schema
+ * sys, such as DBMSOUTPUT_LINESARRAY.  In Oracle sys has public synonyms for
+ * them, so the types of the user come first.
+ *
+ * format_type() always shows these types with their schema.  The meaning of the
+ * name alone could change, and in CREATE FUNCTION it also depends on the schema
+ * of the function.
+ */
+bool
+TypeComesLast(Oid typnamespace, char typcollkind)
+{
+	return compatible_db == ORA_PARSER &&
+		typnamespace == PG_SYS_NAMESPACE && typcollkind != TYPCOLL_NONE;
 }
 
 /*
@@ -1439,6 +1486,8 @@ TypeIsVisibleExt(Oid typid, bool *is_missing)
 	if (typnamespace != PG_CATALOG_NAMESPACE &&
 		!list_member_oid(activeSearchPath, typnamespace))
 		visible = false;
+	else if (TypeComesLast(typnamespace, typform->typcollkind))
+		visible = TypenameGetTypid(NameStr(typform->typname)) == typid;
 	else
 	{
 		/*
@@ -1453,6 +1502,7 @@ TypeIsVisibleExt(Oid typid, bool *is_missing)
 		foreach(l, activeSearchPath)
 		{
 			Oid			namespaceId = lfirst_oid(l);
+			HeapTuple	typtup2;
 
 			if (namespaceId == typnamespace)
 			{
@@ -1460,12 +1510,19 @@ TypeIsVisibleExt(Oid typid, bool *is_missing)
 				visible = true;
 				break;
 			}
-			if (SearchSysCacheExists2(TYPENAMENSP,
+			typtup2 = SearchSysCache2(TYPENAMENSP,
 									  PointerGetDatum(typname),
-									  ObjectIdGetDatum(namespaceId)))
+									  ObjectIdGetDatum(namespaceId));
+			if (HeapTupleIsValid(typtup2))
 			{
+				bool		comes_last = TypeComesLast(namespaceId,
+													   ((Form_pg_type) GETSTRUCT(typtup2))->typcollkind);
+
+				ReleaseSysCache(typtup2);
+
 				/* Found something else first in path */
-				break;
+				if (!comes_last)
+					break;
 			}
 		}
 	}
