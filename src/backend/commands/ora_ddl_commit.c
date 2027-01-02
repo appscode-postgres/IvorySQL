@@ -293,7 +293,7 @@ CommitBeforeDDL(PlannedStmt *pstmt, ProcessUtilityContext context)
  * next transaction.
  *
  * With the extended protocol, it is the Parse message that commits.  That is where
- * clients of Oracle execute DDL.
+ * clients of Oracle execute DDL.  If the statement is executed again, Bind does.
  */
 void
 CommitBeforeAnalysis(RawStmt *parsetree)

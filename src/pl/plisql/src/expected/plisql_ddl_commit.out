@@ -557,7 +557,32 @@ INSERT INTO ddlc_t VALUES (1, 'before');
 ROLLBACK;
 CALL ddlc_show();
 NOTICE:  1 before
+DROP TABLE ddlc_y;
+-- again, with another table, and without one
+ALTER TABLE ddlc_x ADD later NUMBER DEFAULT 7;
+BEGIN;
+INSERT INTO ddlc_t VALUES (1, 'before');
+\bind_named ddlc_st \g
+ROLLBACK;
+CALL ddlc_show();
+NOTICE:  1 before
+SELECT * FROM ddlc_y;
+ a | later 
+---+-------
+ 1 | 7
+ 2 | 7
+ 3 | 7
+ 4 | 7
+(4 rows)
+
 DROP TABLE ddlc_x, ddlc_y;
+BEGIN;
+INSERT INTO ddlc_t VALUES (1, 'before');
+\bind_named ddlc_st \g
+ERROR:  ORA-00942: table or view "ddlc_x" does not exist at character 38
+ROLLBACK;
+CALL ddlc_show();
+NOTICE:  1 before
 -- a pipeline
 \startpipeline
 INSERT INTO ddlc_t VALUES (1, 'before') \bind \sendpipeline

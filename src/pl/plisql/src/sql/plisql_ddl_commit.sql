@@ -377,7 +377,21 @@ INSERT INTO ddlc_t VALUES (1, 'before');
 \bind_named ddlc_st \g
 ROLLBACK;
 CALL ddlc_show();
+DROP TABLE ddlc_y;
+-- again, with another table, and without one
+ALTER TABLE ddlc_x ADD later NUMBER DEFAULT 7;
+BEGIN;
+INSERT INTO ddlc_t VALUES (1, 'before');
+\bind_named ddlc_st \g
+ROLLBACK;
+CALL ddlc_show();
+SELECT * FROM ddlc_y;
 DROP TABLE ddlc_x, ddlc_y;
+BEGIN;
+INSERT INTO ddlc_t VALUES (1, 'before');
+\bind_named ddlc_st \g
+ROLLBACK;
+CALL ddlc_show();
 -- a pipeline
 \startpipeline
 INSERT INTO ddlc_t VALUES (1, 'before') \bind \sendpipeline

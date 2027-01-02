@@ -1908,6 +1908,13 @@ exec_bind_message(StringInfo input_message)
 						"commands ignored until end of transaction block")));
 
 	/*
+	 * If a table was changed since Parse, the statement is analyzed again.  A
+	 * DDL statement of Oracle commits, even if that fails.
+	 */
+	if (psrc->raw_parse_tree)
+		CommitBeforeAnalysis(psrc->raw_parse_tree);
+
+	/*
 	 * Create the portal.  Allow silent replacement of an existing portal only
 	 * if the unnamed portal is specified.
 	 */
