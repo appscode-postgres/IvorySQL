@@ -67,6 +67,7 @@ static void dropTablespaces(PGconn *conn);
 static void dumpTablespaces(PGconn *conn);
 static void dropDBs(PGconn *conn);
 static void dumpUserConfig(PGconn *conn, const char *username);
+static void warnNlsFile(PGconn *conn);
 static void dumpDatabases(PGconn *conn);
 static void dumpTimestamp(const char *msg);
 static int	runPgDump(const char *dbname, const char *create_opts);
@@ -632,6 +633,10 @@ main(int argc, char *argv[])
 	 * database.  Everything we're restoring here is a global, so whichever
 	 * database we're connected to at the moment is fine.
 	 */
+
+	/* The dump can't contain a file of the data directory. */
+	if (db_mode == DB_ORACLE && !data_only && !statistics_only && !tablespaces_only)
+		warnNlsFile(conn);
 
 	if (db_mode == DB_ORACLE)
 		fprintf(OPF,
@@ -1551,6 +1556,36 @@ dropDBs(PGconn *conn)
 	fprintf(OPF, "\n\n");
 }
 
+
+/*
+ * Warn if the file ora_nls.conf of the server has definitions.  Settings of
+ * databases and roles can have their names.
+ */
+static void
+warnNlsFile(PGconn *conn)
+{
+	PGresult   *res;
+	bool		found;
+
+	/* The function is missing in older versions, or without the extension */
+	res = executeQuery(conn,
+					   "SELECT pg_catalog.to_regprocedure('sys._ora_nls_locale_data()') IS NOT NULL");
+	found = strcmp(PQgetvalue(res, 0, 0), "t") == 0;
+	PQclear(res);
+	if (!found)
+		return;
+
+	res = executeQuery(conn,
+					   "SELECT pg_catalog.count(*) > 0 FROM sys._ora_nls_locale_data() d "
+					   "WHERE d.source OPERATOR(pg_catalog.=) 'LOCAL FILE'");
+	if (strcmp(PQgetvalue(res, 0, 0), "t") == 0)
+	{
+		pg_log_warning("the server has languages or territories from the file \"%s\", which is not in the dump",
+					   "ora_nls.conf");
+		pg_log_warning_hint("Copy the file to the data directory of the new server before you restore the dump.");
+	}
+	PQclear(res);
+}
 
 /*
  * Dump user-specific configuration
