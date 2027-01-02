@@ -411,3 +411,8 @@ test: ora_integer_arithmetic
 # Conditions after those of security_barrier views and policies
 # ----------
 test: ora_qual_order
+
+# ----------
+# Functions of packages in columns, indexes and conditions
+# ----------
+test: ora_package_expr

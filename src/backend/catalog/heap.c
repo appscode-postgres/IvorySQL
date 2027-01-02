@@ -3749,7 +3749,10 @@ check_virtual_generated_security_walker(Node *node, void *context)
 
 	if (!IsA(node, List))
 	{
-		if (check_functions_in_node(node, contains_user_functions_checker, NULL))
+		/* check_functions_in_node() only reports functions in pg_proc */
+		if (check_functions_in_node(node, contains_user_functions_checker, NULL) ||
+			(IsA(node, FuncExpr) &&
+			 !FUNC_EXPR_FROM_PG_PROC(((FuncExpr *) node)->function_from)))
 			ereport(ERROR,
 					errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 					errmsg("generation expression uses user-defined function"),

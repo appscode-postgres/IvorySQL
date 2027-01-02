@@ -93,6 +93,7 @@ tests += {
       't/oracle/004_old_version.pl',
       't/oracle/005_nls_file.pl',
       't/oracle/006_identifier_names.pl',
+      't/oracle/007_expressions.pl',
     ],
   },
 }
