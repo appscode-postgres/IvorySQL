@@ -63,6 +63,8 @@ sub create_objects
 # These are the first objects after initdb, so their OIDs are the lowest ones
 # that a user's object can have.
 create_objects($old);
+my $has_integer_types = $old->safe_psql('postgres',
+	q{SELECT current_setting('ivorysql.integer_types', true) IS NOT NULL}) eq 't';
 my $relations_query = q{
 SELECT c.oid, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'sys', 'pg_toast') ORDER BY c.oid};
@@ -135,7 +137,13 @@ $new->stop;
 my $fresh = PostgreSQL::Test::Cluster->new('fresh');
 $fresh->init;
 $fresh->start;
-create_objects($fresh);
+{
+	# Stored expressions keep the arithmetic that they were made with.  If the old
+	# version only had that of PostgreSQL for integers, make these in the same way.
+	local $ENV{PGOPTIONS} = ($ENV{PGOPTIONS} // '')
+	  . ($has_integer_types ? '' : ' -c ivorysql.integer_types=postgres');
+	create_objects($fresh);
+}
 is($contents, check_database($fresh),
 	'the objects are as if the new version had made them');
 $fresh->stop;
