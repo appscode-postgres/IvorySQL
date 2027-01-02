@@ -1090,6 +1090,9 @@ SELECT pg_catalog.pg_extension_config_dump('my_config', '');
 <programlisting>
 ALTER EXTENSION my_ext UPDATE TO '1.0.1';
 </programlisting>
+     In a server of an older version, this works only in
+     <productname>PostgreSQL</productname> mode, so connect to the
+     <productname>PostgreSQL</productname> port there.
      The server that a dump is restored to also needs that version of the extension,
      with a script that creates it, or <literal>1.0</literal> as its default version.
     </para>
