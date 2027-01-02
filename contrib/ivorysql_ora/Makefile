@@ -72,6 +72,10 @@ ivorysql_ora--1.1--1.2.sql: src/datatype/datatype--1.1--1.2.sql \
 	src/builtin_functions/system_events--1.1--1.2.sql \
 	src/sysview/sysview--1.1--1.2.sql \
 	src/sysview/dictionary--1.1--1.2.sql \
+	src/builtin_packages/dbms_output/dbms_output--1.1--1.2.sql \
+	src/builtin_packages/dbms_utility/dbms_utility--1.1--1.2.sql \
+	src/builtin_packages/dbms_lock/dbms_lock--1.1--1.2.sql \
+	src/builtin_packages/utl_encode/utl_encode--1.1--1.2.sql \
 	src/builtin_packages/dbms_session/dbms_session--1.1--1.2.sql \
 	src/builtin_packages/dbms_application_info/dbms_application_info--1.1--1.2.sql \
 	src/builtin_packages/dbms_lob/dbms_lob--1.1--1.2.sql \
@@ -153,6 +157,7 @@ ORA_REGRESS = \
 	ora_xml_functions \
 	ora_xml_documents \
 	dbms_utility \
+	dbms_utility_more \
 	ora_dbms_output \
 	ora_ascii \
 	ora_chr \

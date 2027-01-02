@@ -7,6 +7,23 @@
  ***************************************************************/
 
 /*
+ * As in Oracle, everybody can use these packages.  They only work on their
+ * arguments and the session, and have the rights of the caller.  The others with
+ * this privilege have it from their own scripts.
+ */
+DO $do$
+DECLARE
+	old_mode text := pg_catalog.current_setting('ivorysql.compatible_mode');
+	name text;
+BEGIN
+	PERFORM pg_catalog.set_config('ivorysql.compatible_mode', 'oracle', true);
+	FOREACH name IN ARRAY ARRAY['dbms_output', 'dbms_utility', 'utl_encode', 'utl_match', 'utl_url'] LOOP
+		EXECUTE pg_catalog.format('GRANT EXECUTE ON PACKAGE sys.%I TO PUBLIC', name);
+	END LOOP;
+	PERFORM pg_catalog.set_config('ivorysql.compatible_mode', old_mode, true);
+END $do$ LANGUAGE plpgsql;
+
+/*
  * pg_dump only dumps the privileges that differ from those of a new extension.
  * In an existing database the GRANTs to PUBLIC of this update recorded those
  * that the administrator had granted before, too, and they would be missing
