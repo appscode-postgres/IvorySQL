@@ -107,9 +107,12 @@ CREATE TABLE ÄÖÜÄÖÜÄÖÜÄÖÜÄÖÜÄÖÜÄÖÜÄÖÜÄÖÜÄÖÜÄÖÜ�
 SELECT count(*) FROM äöüäöüäöüäöüäöüäöüäöüäöüäöüäöüäöü;
 DROP TABLE äöüäöüäöüäöüäöüäöüäöüäöüäöüäöüäöüäöü;
 
+SELECT nspname, relname, relkind FROM pg_class c JOIN pg_namespace n ON n.oid = relnamespace
+  WHERE relname LIKE 'grö%' AND relkind = 'r' ORDER BY 1, 2;
+
 -- psql
-\dt GRÖß*
-\dt "größen"
+\d GRÖß??
+\d "größen"
 \d größen
 \sf ZÄHLE
 
