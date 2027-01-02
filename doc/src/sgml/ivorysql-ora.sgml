@@ -1920,6 +1920,24 @@ SELECT COUNT(DISTINCT departure) FROM flights;               -- 1
    </listitem>
    <listitem>
     <para>
+     <literal>AT TIME ZONE</literal> takes a <type>TIMESTAMP</type> in the time zone
+     of the session, and returns the same moment in the other one.  In older
+     versions, and for <productname>PostgreSQL</productname>'s own types, it is the
+     local time in the given time zone instead.  <function>FROM_TZ</function> does
+     that:
+<programlisting>
+ALTER SESSION SET TIME_ZONE = 'UTC';
+SELECT TIMESTAMP '2026-07-01 12:00:00' AT TIME ZONE 'Asia/Tokyo' FROM dual;      -- 21:00 in Tokyo, 12:00 UTC
+SELECT FROM_TZ(TIMESTAMP '2026-07-01 12:00:00', 'Asia/Tokyo') FROM dual;         -- 12:00 in Tokyo, 03:00 UTC
+</programlisting>
+     So use <literal>FROM_TZ(ts, 'x')</literal> where <literal>ts AT TIME ZONE
+     'x'</literal> was written for an older version.  It doesn't depend on the
+     session, and can be used in indexes and generated columns, where <literal>AT
+     TIME ZONE</literal> for a <type>TIMESTAMP</type> is an error.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
      The regions are those of the <acronym>IANA</acronym> time zone database, and
      their names can be written in any case.  Abbreviations such as
      <literal>PST</literal> are not regions, unless the database has them as names,

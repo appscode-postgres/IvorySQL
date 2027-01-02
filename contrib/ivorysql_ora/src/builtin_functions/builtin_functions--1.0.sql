@@ -894,7 +894,7 @@ AS 'MODULE_PATHNAME','ora_from_tz'
 LANGUAGE C
 STRICT
 PARALLEL SAFE
-STABLE;
+IMMUTABLE;
 
 CREATE FUNCTION sys.sys_extract_utc(sys.oratimestamptz)
 RETURNS sys.oratimestamp
