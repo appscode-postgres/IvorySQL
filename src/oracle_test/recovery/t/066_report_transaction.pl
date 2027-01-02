@@ -31,6 +31,17 @@ CREATE FUNCTION auto_f RETURN NUMBER IS PRAGMA AUTONOMOUS_TRANSACTION; BEGIN INS
 /
 }, connstr => $connstr);
 
+# A table of another server, which is this one here
+$node->safe_psql(
+	'postgres', qq{
+CREATE EXTENSION postgres_fdw;
+CREATE SERVER loop FOREIGN DATA WRAPPER postgres_fdw
+  OPTIONS (host '${\$node->host}', port '${\$node->port}', dbname 'postgres');
+CREATE USER MAPPING FOR PUBLIC SERVER loop;
+CREATE TABLE remote (a int);
+CREATE FOREIGN TABLE remote_f (a int) SERVER loop OPTIONS (table_name 'remote');
+});
+
 # psql doesn't show the parameters that the server reports, so read the messages
 my ($sock, $open, $reports);
 
@@ -122,6 +133,7 @@ my @cases = (
 	[ 'on', 'INSERT INTO t VALUES (1)', 'CALL auto()' ],
 	[ 'on', 'nonsense' ],
 	[ 'on', 'INSERT INTO t VALUES (1)', 'SELECT 1/0 FROM dual' ],
+	[ 'on', 'SELECT * FROM remote_f' ],
 	[ 'off', 'SELECT * FROM t' ],
 	[ 'off', 'DECLARE c CURSOR FOR SELECT * FROM t', 'FETCH c' ],
 	[ 'off', 'DECLARE n NUMBER; BEGIN SELECT MAX(a) INTO n FROM t; END;' ],
