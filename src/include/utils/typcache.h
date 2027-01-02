@@ -171,6 +171,8 @@ typedef struct DomainConstraintRef
 
 	/* Management data --- treat these fields as private to typcache.c */
 	DomainConstraintCache *dcc; /* current constraints, or NULL if none */
+	uint64		package_removals;	/* package_cache_removals when
+									 * check_exprstate was prepared */
 	MemoryContextCallback callback; /* used to release refcount when done */
 } DomainConstraintRef;
 

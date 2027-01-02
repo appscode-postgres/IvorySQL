@@ -97,6 +97,7 @@
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
 #include "access/heapam.h"
+#include "utils/packagecache.h"
 
 #define RELCACHE_INIT_FILEMAGIC		0x573266	/* version ID value */
 
@@ -5267,7 +5268,11 @@ RelationGetIndexExpressions(Relation relation)
 
 	/* Quick exit if we already computed the result. */
 	if (relation->rd_indexprs)
-		return copyObject(relation->rd_indexprs);
+	{
+		result = copyObject(relation->rd_indexprs);
+		resolve_package_calls((Node *) result);
+		return result;
+	}
 
 	/* Quick exit if there is nothing to do. */
 	if (relation->rd_indextuple == NULL ||
@@ -5303,6 +5308,7 @@ RelationGetIndexExpressions(Relation relation)
 	/* Now save a copy of the completed tree in the relcache entry. */
 	oldcxt = MemoryContextSwitchTo(relation->rd_indexcxt);
 	relation->rd_indexprs = copyObject(result);
+	(void) forget_package_calls((Node *) relation->rd_indexprs);
 	MemoryContextSwitchTo(oldcxt);
 
 	return result;
@@ -5380,7 +5386,11 @@ RelationGetIndexPredicate(Relation relation)
 
 	/* Quick exit if we already computed the result. */
 	if (relation->rd_indpred)
-		return copyObject(relation->rd_indpred);
+	{
+		result = copyObject(relation->rd_indpred);
+		resolve_package_calls((Node *) result);
+		return result;
+	}
 
 	/* Quick exit if there is nothing to do. */
 	if (relation->rd_indextuple == NULL ||
@@ -5423,6 +5433,7 @@ RelationGetIndexPredicate(Relation relation)
 	/* Now save a copy of the completed tree in the relcache entry. */
 	oldcxt = MemoryContextSwitchTo(relation->rd_indexcxt);
 	relation->rd_indpred = copyObject(result);
+	(void) forget_package_calls((Node *) relation->rd_indpred);
 	MemoryContextSwitchTo(oldcxt);
 
 	return result;

@@ -70,6 +70,7 @@
 #include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/packagecache.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
 #include "utils/typcache.h"
@@ -141,6 +142,7 @@ struct DomainConstraintCache
 {
 	List	   *constraints;	/* list of DomainConstraintState nodes */
 	MemoryContext dccContext;	/* memory context holding all associated data */
+	bool		has_package_calls;	/* do they call functions of packages? */
 	long		dccRefCount;	/* number of references to this struct */
 };
 
@@ -1164,6 +1166,7 @@ load_domaintype_info(TypeCacheEntry *typentry)
 					MemoryContextAlloc(cxt, sizeof(DomainConstraintCache));
 				dcc->constraints = NIL;
 				dcc->dccContext = cxt;
+				dcc->has_package_calls = false;
 				dcc->dccRefCount = 0;
 			}
 
@@ -1191,6 +1194,8 @@ load_domaintype_info(TypeCacheEntry *typentry)
 			r->name = pstrdup(NameStr(c->conname));
 			r->check_expr = copyObject(check_expr);
 			r->check_exprstate = NULL;
+			if (forget_package_calls((Node *) r->check_expr))
+				dcc->has_package_calls = true;
 
 			MemoryContextSwitchTo(oldcxt);
 
@@ -1258,6 +1263,7 @@ load_domaintype_info(TypeCacheEntry *typentry)
 				MemoryContextAlloc(cxt, sizeof(DomainConstraintCache));
 			dcc->constraints = NIL;
 			dcc->dccContext = cxt;
+			dcc->has_package_calls = false;
 			dcc->dccRefCount = 0;
 		}
 
@@ -1396,6 +1402,7 @@ InitDomainConstraintRef(Oid type_id, DomainConstraintRef *ref,
 	{
 		ref->dcc = ref->tcache->domainData;
 		ref->dcc->dccRefCount++;
+		ref->package_removals = package_cache_removals;
 		if (ref->need_exprstate)
 			ref->constraints = prep_domain_constraints(ref->dcc->constraints,
 													   ref->refctx);
@@ -1451,12 +1458,21 @@ UpdateDomainConstraintRef(DomainConstraintRef *ref)
 		{
 			ref->dcc = dcc;
 			dcc->dccRefCount++;
+			ref->package_removals = package_cache_removals;
 			if (ref->need_exprstate)
 				ref->constraints = prep_domain_constraints(dcc->constraints,
 														   ref->refctx);
 			else
 				ref->constraints = dcc->constraints;
 		}
+	}
+	else if (ref->dcc != NULL && ref->dcc->has_package_calls && ref->need_exprstate &&
+			 ref->package_removals != package_cache_removals)
+	{
+		/* The functions can be gone, so prepare the same constraints again */
+		ref->package_removals = package_cache_removals;
+		ref->constraints = prep_domain_constraints(ref->dcc->constraints,
+												   ref->refctx);
 	}
 }
 

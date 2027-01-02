@@ -1,0 +1,88 @@
+Parsed test spec with 2 sessions
+
+starting permutation: ins spec body ins ins count
+step ins: INSERT INTO ipc_t VALUES (1); INSERT INTO ipc_r VALUES (1); INSERT INTO ipc_r1 VALUES (1); INSERT INTO ipc_dt VALUES (1);
+step spec: CREATE OR REPLACE PACKAGE ipc IS FUNCTION f(n NUMBER, m NUMBER DEFAULT 1) RETURN NUMBER DETERMINISTIC; END;
+step body: CREATE OR REPLACE PACKAGE BODY ipc IS FUNCTION f(n NUMBER, m NUMBER DEFAULT 1) RETURN NUMBER DETERMINISTIC IS BEGIN RETURN n + m; END; END;
+step ins: INSERT INTO ipc_t VALUES (1); INSERT INTO ipc_r VALUES (1); INSERT INTO ipc_r1 VALUES (1); INSERT INTO ipc_dt VALUES (1);
+step ins: INSERT INTO ipc_t VALUES (1); INSERT INTO ipc_r VALUES (1); INSERT INTO ipc_r1 VALUES (1); INSERT INTO ipc_dt VALUES (1);
+step count: SELECT (SELECT COUNT(*) FROM ipc_t) AS t, (SELECT COUNT(*) FROM ipc_r) AS r, (SELECT COUNT(*) FROM ipc_dt) AS d;
+t|r|d
+-+-+-
+3|6|3
+(1 row)
+
+
+starting permutation: ins ins spec ins body ins count
+step ins: INSERT INTO ipc_t VALUES (1); INSERT INTO ipc_r VALUES (1); INSERT INTO ipc_r1 VALUES (1); INSERT INTO ipc_dt VALUES (1);
+step ins: INSERT INTO ipc_t VALUES (1); INSERT INTO ipc_r VALUES (1); INSERT INTO ipc_r1 VALUES (1); INSERT INTO ipc_dt VALUES (1);
+step spec: CREATE OR REPLACE PACKAGE ipc IS FUNCTION f(n NUMBER, m NUMBER DEFAULT 1) RETURN NUMBER DETERMINISTIC; END;
+step ins: INSERT INTO ipc_t VALUES (1); INSERT INTO ipc_r VALUES (1); INSERT INTO ipc_r1 VALUES (1); INSERT INTO ipc_dt VALUES (1);
+ERROR:  subprogram or cursor 'f', is declared in a package specification and must be defined in the package body
+step body: CREATE OR REPLACE PACKAGE BODY ipc IS FUNCTION f(n NUMBER, m NUMBER DEFAULT 1) RETURN NUMBER DETERMINISTIC IS BEGIN RETURN n + m; END; END;
+step ins: INSERT INTO ipc_t VALUES (1); INSERT INTO ipc_r VALUES (1); INSERT INTO ipc_r1 VALUES (1); INSERT INTO ipc_dt VALUES (1);
+step count: SELECT (SELECT COUNT(*) FROM ipc_t) AS t, (SELECT COUNT(*) FROM ipc_r) AS r, (SELECT COUNT(*) FROM ipc_dt) AS d;
+t|r|d
+-+-+-
+3|6|3
+(1 row)
+
+
+starting permutation: ins b1 ins spec body ins c1 ins count
+step ins: INSERT INTO ipc_t VALUES (1); INSERT INTO ipc_r VALUES (1); INSERT INTO ipc_r1 VALUES (1); INSERT INTO ipc_dt VALUES (1);
+step b1: BEGIN;
+step ins: INSERT INTO ipc_t VALUES (1); INSERT INTO ipc_r VALUES (1); INSERT INTO ipc_r1 VALUES (1); INSERT INTO ipc_dt VALUES (1);
+step spec: CREATE OR REPLACE PACKAGE ipc IS FUNCTION f(n NUMBER, m NUMBER DEFAULT 1) RETURN NUMBER DETERMINISTIC; END;
+step body: CREATE OR REPLACE PACKAGE BODY ipc IS FUNCTION f(n NUMBER, m NUMBER DEFAULT 1) RETURN NUMBER DETERMINISTIC IS BEGIN RETURN n + m; END; END;
+step ins: INSERT INTO ipc_t VALUES (1); INSERT INTO ipc_r VALUES (1); INSERT INTO ipc_r1 VALUES (1); INSERT INTO ipc_dt VALUES (1);
+step c1: COMMIT;
+step ins: INSERT INTO ipc_t VALUES (1); INSERT INTO ipc_r VALUES (1); INSERT INTO ipc_r1 VALUES (1); INSERT INTO ipc_dt VALUES (1);
+step count: SELECT (SELECT COUNT(*) FROM ipc_t) AS t, (SELECT COUNT(*) FROM ipc_r) AS r, (SELECT COUNT(*) FROM ipc_dt) AS d;
+t|r|d
+-+-+-
+4|8|4
+(1 row)
+
+
+starting permutation: ins ins b1 open fetch spec body fetch ins c1 ins count
+step ins: INSERT INTO ipc_t VALUES (1); INSERT INTO ipc_r VALUES (1); INSERT INTO ipc_r1 VALUES (1); INSERT INTO ipc_dt VALUES (1);
+step ins: INSERT INTO ipc_t VALUES (1); INSERT INTO ipc_r VALUES (1); INSERT INTO ipc_r1 VALUES (1); INSERT INTO ipc_dt VALUES (1);
+step b1: BEGIN;
+step open: DECLARE c CURSOR FOR SELECT ipc.f(a) AS x, a::ipc_d AS d FROM ipc_t;
+step fetch: FETCH 1 FROM c;
+x|d
+-+-
+2|1
+(1 row)
+
+step spec: CREATE OR REPLACE PACKAGE ipc IS FUNCTION f(n NUMBER, m NUMBER DEFAULT 1) RETURN NUMBER DETERMINISTIC; END;
+step body: CREATE OR REPLACE PACKAGE BODY ipc IS FUNCTION f(n NUMBER, m NUMBER DEFAULT 1) RETURN NUMBER DETERMINISTIC IS BEGIN RETURN n + m; END; END;
+step fetch: FETCH 1 FROM c;
+x|d
+-+-
+2|1
+(1 row)
+
+step ins: INSERT INTO ipc_t VALUES (1); INSERT INTO ipc_r VALUES (1); INSERT INTO ipc_r1 VALUES (1); INSERT INTO ipc_dt VALUES (1);
+step c1: COMMIT;
+step ins: INSERT INTO ipc_t VALUES (1); INSERT INTO ipc_r VALUES (1); INSERT INTO ipc_r1 VALUES (1); INSERT INTO ipc_dt VALUES (1);
+step count: SELECT (SELECT COUNT(*) FROM ipc_t) AS t, (SELECT COUNT(*) FROM ipc_r) AS r, (SELECT COUNT(*) FROM ipc_dt) AS d;
+t|r|d
+-+-+-
+4|8|4
+(1 row)
+
+
+starting permutation: ins nobody ins old ins count
+step ins: INSERT INTO ipc_t VALUES (1); INSERT INTO ipc_r VALUES (1); INSERT INTO ipc_r1 VALUES (1); INSERT INTO ipc_dt VALUES (1);
+step nobody: DROP PACKAGE BODY ipc;
+step ins: INSERT INTO ipc_t VALUES (1); INSERT INTO ipc_r VALUES (1); INSERT INTO ipc_r1 VALUES (1); INSERT INTO ipc_dt VALUES (1);
+ERROR:  package "ipc" has no body
+step old: CREATE OR REPLACE PACKAGE BODY ipc IS FUNCTION f(n NUMBER) RETURN NUMBER DETERMINISTIC IS BEGIN RETURN n + 1; END; END;
+step ins: INSERT INTO ipc_t VALUES (1); INSERT INTO ipc_r VALUES (1); INSERT INTO ipc_r1 VALUES (1); INSERT INTO ipc_dt VALUES (1);
+step count: SELECT (SELECT COUNT(*) FROM ipc_t) AS t, (SELECT COUNT(*) FROM ipc_r) AS r, (SELECT COUNT(*) FROM ipc_dt) AS d;
+t|r|d
+-+-+-
+2|4|2
+(1 row)
+

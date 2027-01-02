@@ -61,6 +61,7 @@
 #include "parser/parse_package.h"
 #include "parser/parse_param.h"
 #include "oracle_parser/ora_with_function.h"
+#include "utils/packagecache.h"
 
 
 
@@ -1242,6 +1243,13 @@ ExecInitExprRec(Expr *node, ExprState *state,
 						ExprEvalPushStep(state, &scratch);
 						break;
 					}
+				}
+
+				/* the expression can come from a cache */
+				if (FUNC_EXPR_FROM_PACKAGE(func->function_from))
+				{
+					func = resolve_package_call(func);
+					node = (Expr *) func;
 				}
 
 				ExecInitFunc(&scratch, node,
