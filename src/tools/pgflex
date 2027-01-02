@@ -30,6 +30,9 @@ parser.add_argument('-i', dest='input_file', type=abspath, help='input file')
 parser.add_argument('--no-backup', action='store_true',
                     help='whether no_backup is enabled or not')
 
+parser.add_argument('--fix-warning', action='store_true',
+                    help='mark the fallthrough of input() in the output, see FLEX_FIX_WARNING in Makefile.global')
+
 parser.add_argument('flex_flags', nargs='*', help='flags passed on to flex')
 
 args = parser.parse_args()
@@ -68,5 +71,11 @@ if args.no_backup:
         if len(lex.readlines()) != 1:
             sys.exit('Scanner requires backup; see lex.backup.')
     os.remove('lex.backup')
+
+if args.fix_warning:
+    with open(args.output_file, encoding='utf-8') as output:
+        code = output.read()
+    with open(args.output_file, 'w', encoding='utf-8') as output:
+        output.write(code.replace('/*FALLTHROUGH*/', 'pg_fallthrough;'))
 
 sys.exit(0)
