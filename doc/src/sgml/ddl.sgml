@@ -425,8 +425,9 @@ CREATE TABLE people (
       generation expression of a virtual generated column must not reference
       user-defined functions or types, that is, it can only use built-in
       functions or types.  This applies also indirectly, such as for functions
-      or types that underlie operators or casts.  (This restriction does not
-      exist for stored generated columns.)
+      or types that underlie operators or casts.  A function of a package is
+      never a built-in one.  (This restriction does not exist for stored
+      generated columns.)
      </para>
     </listitem>
     <listitem>
