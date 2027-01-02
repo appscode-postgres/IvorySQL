@@ -677,6 +677,69 @@ SELECT bad_safe();
 RESET debug_parallel_query;
 DROP FUNCTION bad_safe;
 
+-- An error in a loop that has committed
+CREATE TABLE ta_loop (id NUMBER, t VARCHAR2(40));
+CREATE PROCEDURE auto_loop (what VARCHAR2) IS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  n NUMBER;
+BEGIN
+  FOR i IN (SELECT 1 FROM dual) LOOP
+    FOR r IN (SELECT LEVEL l FROM dual CONNECT BY LEVEL <= 30) LOOP
+      INSERT INTO ta_loop VALUES (r.l, what);
+      IF what LIKE 'commit%' THEN
+        COMMIT;
+      ELSIF what LIKE 'rollback%' THEN
+        ROLLBACK;
+      END IF;
+      IF r.l = 2 THEN
+        IF what LIKE '%exit' THEN
+          RETURN;
+        ELSIF what LIKE '%goto' THEN
+          GOTO done;
+        END IF;
+        n := 1 / 0;
+      END IF;
+    END LOOP;
+  END LOOP;
+  <<done>>
+  NULL;
+END;
+/
+CREATE FUNCTION auto_loop_f (what VARCHAR2) RETURN NUMBER IS
+BEGIN
+  auto_loop(what);
+  RETURN 1;
+END;
+/
+CALL auto_loop('commit, client');
+SELECT auto_loop_f('commit, query') FROM dual;
+DECLARE
+  PROCEDURE try(what VARCHAR2) IS
+  BEGIN
+    INSERT INTO ta_loop VALUES (0, 'caller, ' || what);
+    auto_loop(what);
+  EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE '%: %', what, SQLERRM;
+  END;
+BEGIN
+  FOR r IN (SELECT LEVEL FROM dual CONNECT BY LEVEL <= 2) LOOP
+    try('commit');
+    try('commit, exit');
+    try('commit, goto');
+    try('rollback');
+    try('rollback, exit');
+    try('error');
+    try('open, exit');
+    EXIT;
+  END LOOP;
+  ROLLBACK;
+END;
+/
+SELECT * FROM ta_loop ORDER BY t, id;
+SELECT name FROM pg_cursors;
+DROP FUNCTION auto_loop_f;
+DROP PROCEDURE auto_loop;
+DROP TABLE ta_loop;
 -- Nesting, and recursion
 TRUNCATE lg;
 CREATE PROCEDURE levels(n int, m int) AS
