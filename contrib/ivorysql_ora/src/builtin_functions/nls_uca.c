@@ -67,11 +67,11 @@ typedef struct UcaRange
 {
 	uint32		first;			/* the first character */
 	uint16		count;			/* how many */
-	uint8		nelements;		/* of each character.  If it is 1, "value" is the
-								 * element, and otherwise the place of the first
-								 * one in uca_elements[] */
-	uint8		step;			/* what the primary weight increases by from one
-								 * character to the next */
+	uint8		nelements;		/* of each character.  If it is 1, "value" is
+								 * the element, and otherwise the place of the
+								 * first one in uca_elements[] */
+	uint8		step;			/* what the primary weight increases by from
+								 * one character to the next */
 	uint32		value;
 } UcaRange;
 
@@ -88,8 +88,8 @@ typedef struct UcaTable
 	const UcaContraction *changes;	/* letters that this sort has in another
 									 * place */
 	int			nchanges;
-	bool		trimmed;		/* a string without punctuation is before the same
-								 * one with it */
+	bool		trimmed;		/* a string without punctuation is before the
+								 * same one with it */
 	bool		backward;		/* accents count from the end */
 	bool		upper_first;
 	bool		kana;			/* the rules for Hiragana and Katakana? */
@@ -486,7 +486,7 @@ add_elements(KeyBuilder *key, const uint32 *elements, int nelements, int kana,
 	}
 	/* four separators, and the largest "rest" */
 	else if (key->nprimary + key->nsecondary + key->ntertiary + key->nrest + key->nkana +
-		nelements * 8 + 8 > MAX_KEY_LENGTH)
+			 nelements * 8 + 8 > MAX_KEY_LENGTH)
 	{
 		int			size = key->nprimary + key->nsecondary + key->ntertiary + key->nrest +
 			key->nkana + 8 + (kana != KANA_NONE);
@@ -767,9 +767,9 @@ ora_uca_sort_key(const char *str, int len, OraSort sort, bool whole)
 				letter[j] = 0;
 
 			/*
-			 * Marks can belong to it even if there are others between them.  Of
-			 * those with the same class only the first one can, as it blocks the
-			 * others.
+			 * Marks can belong to it even if there are others between them.
+			 * Of those with the same class only the first one can, as it
+			 * blocks the others.
 			 */
 			if (n < MAX_LETTER_CHARS)
 			{

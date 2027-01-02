@@ -1223,17 +1223,39 @@ SELECT * FROM emp WHERE name = 'm&#252;ller' OR name LIKE 'mei%';
    <listitem>
     <para>
      The setting applies to the queries of a session, and to those of views and of
-     functions in SQL and <application>PL/iSQL</application> that it uses.  It
+     functions in SQL, <application>PL/iSQL</application> and
+     <application>PL/pgSQL</application> that it uses.  It
      doesn't apply to constraints, foreign keys, partitions, the expressions and
      conditions of indexes, generated columns, materialized views,
      conditions of policies for row-level security, and views with
      <literal>security_barrier</literal>, as their results must not depend on the
-     session.  A function that such a condition calls does follow the session;
-     use <literal>SET nls_comp = binary</literal> in its definition if that
-     matters.  Queries of extensions and of other procedural languages are
+     session.  Queries of extensions and of other procedural languages, such as
+     <application>PL/Perl</application>, <application>PL/Python</application> and
+     <application>PL/Tcl</application>, are
      binary, too, as are the keys of associative arrays and the operators of
      <productname>PostgreSQL</productname> for regular expressions, and
      <literal>ILIKE</literal>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     A function that compares strings follows the session that calls it, also if
+     it is <literal>DETERMINISTIC</literal> or <literal>IMMUTABLE</literal> and
+     belongs to an index, a constraint or a generated column.  Its result then
+     depends on the session that inserts a row, or that makes the index with
+     <command>CREATE INDEX</command>, <command>REINDEX</command> or a restore, and
+     an index can miss rows for other sessions.  Give such a function a setting of
+     its own:
+<programlisting>
+ALTER FUNCTION is_active(varchar2) SET nls_comp = binary;
+</programlisting>
+     This belongs to the definition of the function, so each session, and also a
+     restore, gets the same results and the same index.  Indexes that exist
+     already must be built again with <command>REINDEX</command> after it.  For a
+     linguistic comparison that doesn't depend on the session, use
+     <literal>SET nls_comp = linguistic</literal> together with
+     <literal>SET nls_sort</literal>, or <function>NLSSORT</function> with the name
+     of a sort.
     </para>
    </listitem>
    <listitem>

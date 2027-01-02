@@ -182,8 +182,8 @@ number_of_letter(const char *str, int len, OraSort sort)
 		letter.key = copy;
 
 		/*
-		 * In the binary sorts each character counts.  BINARY_AI compares whole
-		 * strings without their accents, but doesn't skip them here.
+		 * In the binary sorts each character counts.  BINARY_AI compares
+		 * whole strings without their accents, but doesn't skip them here.
 		 */
 		if (!letter.counts && ORA_SORT_NUMBER(sort) != 0)
 			number++;
@@ -430,8 +430,8 @@ ora_linguistic_like(PG_FUNCTION_ARGS)
 	get_letters_of_arg(&str, fcinfo, 0, sort);
 
 	/*
-	 * Only the last % must be tried with more characters: what is between two of
-	 * them can take the first place where it's found.
+	 * Only the last % must be tried with more characters: what is between two
+	 * of them can take the first place where it's found.
 	 */
 	while (i < str.n)
 	{
