@@ -1797,6 +1797,7 @@ typedef struct PLiSQL_execstate
 	int			chain_level;	/* nesting level where SQL called this routine,
 								 * or the PL/iSQL routines that called it */
 	Expr	   *running_expr;	/* simple expression that is being evaluated */
+	LocalTransactionId eval_lxid;	/* transaction of eval_econtext */
 	bool		statement_rollback; /* does an error that is handled undo
 									 * only the statement? */
 	OraLobRollback lob_rollback;	/* variables may have LOBs with writes
@@ -2311,6 +2312,7 @@ extern void plisql_release_block(PLiSQL_execstate * estate,
 extern void plisql_release_savepoints(PLiSQL_execstate * estate);
 extern bool plisql_savepoints_left;
 extern void plisql_adopt_savepoints(PLiSQL_execstate * estate);
+extern SubTransactionId plisql_subxact_of_caller(void);
 extern void plisql_abort_savepoints(PLiSQL_execstate * caller, int chain_level);
 extern bool plisql_has_savepoints(PLiSQL_execstate * estate);
 extern void plisql_end_savepoints(PLiSQL_execstate * estate);

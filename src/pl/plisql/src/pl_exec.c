@@ -429,6 +429,7 @@ static int	exec_stmt_commit(PLiSQL_execstate * estate,
 static int	exec_stmt_rollback(PLiSQL_execstate * estate,
 							   PLiSQL_stmt_rollback * stmt);
 static void exec_transaction(bool is_commit, bool chain);
+static void renew_econtext(PLiSQL_execstate * estate);
 
 static void plisql_estate_setup(PLiSQL_execstate * estate,
 								PLiSQL_function * func,
@@ -7396,8 +7397,6 @@ static int
 exec_stmt_call(PLiSQL_execstate * estate, PLiSQL_stmt_call * stmt)
 {
 	PLiSQL_expr *expr = stmt->expr;
-	LocalTransactionId before_lxid;
-	LocalTransactionId after_lxid;
 	ParamListInfo paramLI;
 	SPIExecuteOptions options;
 	MemoryContext stmt_mcontext = NULL;
@@ -7461,8 +7460,6 @@ exec_stmt_call(PLiSQL_execstate * estate, PLiSQL_stmt_call * stmt)
 		paramLI->parserSetupArg = expr;
 	}
 
-	before_lxid = MyLocalTransactionId;
-
 	/*
 	 * If we have a procedure-lifespan resowner, use that to hold the refcount
 	 * for the plan.  This avoids refcount leakage complaints if the called
@@ -7486,18 +7483,8 @@ exec_stmt_call(PLiSQL_execstate * estate, PLiSQL_stmt_call * stmt)
 	if (lob_call.writes_lob && lob_call.args != NULL && lob_call.active)
 		elog(ERROR, "reference to a LOB got lost");
 
-	after_lxid = MyLocalTransactionId;
-
-	if (before_lxid != after_lxid)
-	{
-		/*
-		 * If we are in a new transaction after the call, we need to build new
-		 * simple-expression infrastructure.
-		 */
-		estate->simple_eval_estate = NULL;
-		estate->simple_eval_resowner = NULL;
-		plisql_create_econtext(estate);
-	}
+	/* We can be in a new transaction after the call */
+	renew_econtext(estate);
 
 	/*
 	 * Check result rowcount; if there's one row, assign procedure's output
@@ -12006,13 +11993,7 @@ exec_stmt_commit(PLiSQL_execstate * estate, PLiSQL_stmt_commit * stmt)
 	plisql_sql_rowcount = 0;
 	exec_transaction(true, stmt->chain);
 
-	/*
-	 * We need to build new simple-expression infrastructure, since the old
-	 * data structures are gone.
-	 */
-	estate->simple_eval_estate = NULL;
-	estate->simple_eval_resowner = NULL;
-	plisql_create_econtext(estate);
+	renew_econtext(estate);
 
 	return PLISQL_RC_OK;
 }
@@ -12029,13 +12010,7 @@ exec_stmt_rollback(PLiSQL_execstate * estate, PLiSQL_stmt_rollback * stmt)
 	plisql_sql_rowcount = 0;
 	exec_transaction(false, stmt->chain);
 
-	/*
-	 * We need to build new simple-expression infrastructure, since the old
-	 * data structures are gone.
-	 */
-	estate->simple_eval_estate = NULL;
-	estate->simple_eval_resowner = NULL;
-	plisql_create_econtext(estate);
+	renew_econtext(estate);
 
 	return PLISQL_RC_OK;
 }
@@ -17019,11 +16994,28 @@ plisql_create_econtext_in(PLiSQL_execstate * estate, SubTransactionId subid)
 		MemoryContextAlloc(TopTransactionContext,
 						   sizeof(SimpleEcontextStackEntry));
 
+	estate->eval_lxid = MyLocalTransactionId;
 	entry->stack_econtext = estate->eval_econtext;
 	entry->xact_subxid = subid;
 
 	entry->next = simple_econtext_stack;
 	simple_econtext_stack = entry;
+}
+
+/*
+ * After the end of a transaction, the infrastructure for simple expressions is
+ * gone.  Make a new one if that is the case, and if pl_savepoint.c has not done
+ * it already for the blocks of this routine.  It must not belong to a savepoint
+ * that a routine has set that was called, because it is needed longer.
+ */
+static void
+renew_econtext(PLiSQL_execstate * estate)
+{
+	if (likely(estate->eval_lxid == MyLocalTransactionId))
+		return;
+	estate->simple_eval_estate = NULL;
+	estate->simple_eval_resowner = NULL;
+	plisql_create_econtext_in(estate, plisql_subxact_of_caller());
 }
 
 /*
