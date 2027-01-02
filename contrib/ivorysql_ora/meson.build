@@ -199,6 +199,7 @@ tests += {
       'ora_any_list',
       'ora_xml_functions',
       'ora_xml_documents',
+      'ora_dump',
       'ora_json_text',
       'ora_json_dates',
       'dbms_utility',
