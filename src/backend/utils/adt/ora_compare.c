@@ -64,6 +64,8 @@
 
 static bool is_like(Oid opno, bool *negated);
 static Node *string_to_text(Node *arg);
+static Oid	key_type(Oid type);
+static Node *relabel(Node *expr, Oid type, int32 typmod, Oid collation);
 static Node *sort_const(OraSort sort);
 
 pg_noreturn static void
@@ -121,8 +123,15 @@ has_key_function(Node *node, void *context)
 {
 	if (node == NULL)
 		return false;
-	if (IsA(node, FuncExpr) && ((FuncExpr *) node)->funcid == *(Oid *) context)
-		return true;
+	if (IsA(node, FuncExpr))
+	{
+		Oid			funcid = ((FuncExpr *) node)->funcid;
+
+		/* There is one for each type of CHAR, too */
+		if (ora_is_sort_key_function(funcid) &&
+			strcmp(get_func_name(funcid), INDEX_KEY) == 0)
+			return true;
+	}
 	return expression_tree_walker(node, has_key_function, context);
 }
 
@@ -130,19 +139,16 @@ has_key_function(Node *node, void *context)
 static bool
 table_has_key_index(Oid relid)
 {
-	Oid			argtypes[2] = {TEXTOID, INT4OID};
-	Oid			funcid = LookupFuncName(list_make2(makeString("sys"), makeString(INDEX_KEY)),
-										2, argtypes, true);
 	Relation	rel = relation_open(relid, AccessShareLock);
 	bool		result = false;
 
-	if (rel->rd_rel->relhasindex && OidIsValid(funcid))
+	if (rel->rd_rel->relhasindex)
 	{
 		foreach_oid(indexoid, RelationGetIndexList(rel))
 		{
 			Relation	index = index_open(indexoid, AccessShareLock);
 
-			result = has_key_function((Node *) RelationGetIndexExpressions(index), &funcid);
+			result = has_key_function((Node *) RelationGetIndexExpressions(index), NULL);
 			index_close(index, AccessShareLock);
 			if (result)
 				break;
@@ -276,12 +282,54 @@ is_binary_sort(OraSort sort)
 static bool
 is_short(Node *expr)
 {
-	int32		max;
+	int32		typmod;
+	int64		max;
 
 	if (IsA(expr, Const) && !((Const *) expr)->constisnull)
 		return VARSIZE_ANY_EXHDR(DatumGetPointer(((Const *) expr)->constvalue)) <= MAX_SHORT_STRING;
-	max = type_maximum_size(getBaseType(exprType(expr)), exprTypmod(expr));
-	return max > 0 && max - VARHDRSZ <= MAX_SHORT_STRING;
+
+	/* The parser labels the operands with the type of the operator */
+	while (IsA(expr, RelabelType))
+		expr = (Node *) ((RelabelType *) expr)->arg;
+
+	typmod = exprTypmod(expr);
+	if (typmod < VARHDRSZ)
+		return false;
+	max = typmod - VARHDRSZ;
+	switch (getBaseType(exprType(expr)))
+	{
+		case ORACHARBYTEOID:
+		case ORAVARCHARBYTEOID:
+			break;
+		case ORACHARCHAROID:
+		case ORAVARCHARCHAROID:
+		case BPCHAROID:
+		case VARCHAROID:
+			max *= pg_encoding_max_length(GetDatabaseEncoding());
+			break;
+		default:
+			return false;
+	}
+	return max <= MAX_SHORT_STRING;
+}
+
+/*
+ * The string of which string_key() makes the key, as TEXT: without the blanks at
+ * the end if it is a CHAR, and with them if it is another type.
+ */
+static Node *
+string_of_key(Node *arg, OraSort sort)
+{
+	FuncExpr   *key = castNode(FuncExpr, string_key(WHOLE_KEY, arg, sort));
+	Node	   *string = copyObject(linitial(key->args));
+
+	if (key_type(exprType(string)) == TEXTOID)
+		return string_to_text(string);
+	return (Node *) makeFuncExpr(F_TEXT_BPCHAR, TEXTOID,
+								 list_make1(relabel(string, BPCHAROID, -1,
+													exprCollation(string))),
+								 exprCollation(string), exprCollation(string),
+								 COERCE_IMPLICIT_CAST);
 }
 
 static Node *
@@ -324,8 +372,8 @@ compare_by_keys(Node *node, CompareType cmptype, OraCompareContext *context)
 
 		result = make_and_qual(result,
 							   (Node *) makeFuncExpr(funcid, BOOLOID,
-													 list_make3(string_to_text(copyObject(left)),
-																string_to_text(copyObject(right)),
+													 list_make3(string_of_key(left, context->sort),
+																string_of_key(right, context->sort),
 																sort_const(context->sort)),
 													 InvalidOid, InvalidOid,
 													 COERCE_EXPLICIT_CALL));

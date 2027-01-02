@@ -1,0 +1,150 @@
+--
+-- NLS_COMP = LINGUISTIC gives the same rows with and without an index on keys,
+-- for CHAR, whose blanks at the end don't count, and for VARCHAR2
+--
+SELECT getdatabaseencoding() <> 'UTF8' AS skip_test \gset
+\if :skip_test
+\quit
+\endif
+SET client_min_messages = notice;
+ALTER SESSION SET NLS_COMP = LINGUISTIC NLS_SORT = XSPANISH_AI;
+
+CREATE TABLE regress_char_a (id int, c char(12 byte), cc char(12 char), c2 char(200 byte),
+  n nchar(30), v varchar2(40), v2 varchar2(400), x clob);
+CREATE FUNCTION regress_char_string(i int) RETURN varchar2 IS
+  letters varchar2(100) := 'a,A,ä,Á,b,B,ch,CH,c,ß,ss,-,é,e,z,ñ,n,x';
+  FUNCTION letter(k int) RETURN varchar2 IS
+  BEGIN
+    RETURN REGEXP_SUBSTR(letters, '[^,]+', 1, MOD(k, 18) + 1);
+  END;
+BEGIN
+  RETURN letter(i * 7 + TRUNC(i / 18)) ||
+    CASE WHEN MOD(i, 3) > 0 THEN letter(i * 5 + TRUNC(i / 7)) END ||
+    CASE WHEN MOD(i, 3) > 1 THEN letter(i * 11 + TRUNC(i / 50)) END;
+END;
+/
+INSERT INTO regress_char_a
+  SELECT i, s, s, s, s, s, s, s FROM (SELECT i, regress_char_string(i) AS s FROM generate_series(1, 400) i) q;
+-- the same with blanks at the end, and strings that only differ far from their beginning
+INSERT INTO regress_char_a SELECT id + 1000, c, cc, c2, n, v || '  ', v2 || '  ', x FROM regress_char_a WHERE MOD(id, 5) = 0;
+INSERT INTO regress_char_a (id, x) SELECT i, RPAD('a', 3000, 'ab') || regress_char_string(i) FROM generate_series(2001, 2040) i;
+CREATE TABLE regress_char_b AS SELECT * FROM regress_char_a WHERE MOD(id, 3) = 0;
+-- and both with indexes, which are for the same sorts or others
+CREATE TABLE regress_char_ai AS SELECT * FROM regress_char_a;
+CREATE TABLE regress_char_bi AS SELECT * FROM regress_char_b;
+CREATE INDEX ON regress_char_ai (NLSSORT(v, 'NLS_SORT=BINARY_CI'));
+CREATE INDEX ON regress_char_ai (NLSSORT(c, 'NLS_SORT=GERMAN_AI'));
+CREATE INDEX ON regress_char_ai (NLSSORT(c2, 'NLS_SORT=XSPANISH_AI'));
+CREATE INDEX ON regress_char_ai (NLSSORT(v2, 'NLS_SORT=GERMAN_AI'));
+CREATE INDEX ON regress_char_bi (NLSSORT(c2, 'NLS_SORT=GERMAN_AI'));
+CREATE INDEX ON regress_char_bi (NLSSORT(n, 'NLS_SORT=XSPANISH_AI'));
+CREATE INDEX ON regress_char_bi (NLSSORT(x, 'NLS_SORT=GENERIC_M_AI'));
+ANALYZE regress_char_a, regress_char_b, regress_char_ai, regress_char_bi;
+
+-- Prints only what differs.  The first query has no index, the second one can use
+-- them, and the third one compares the keys themselves.
+CREATE PROCEDURE regress_char_check IS
+  TYPE list IS TABLE OF varchar2(100) INDEX BY PLS_INTEGER;
+  cols list;
+  strings list;
+  a varchar2(100);
+  b varchar2(100);
+  k varchar2(100);
+  sort varchar2(30) := SYS_CONTEXT('USERENV', 'NLS_SORT');
+  nrows int := 0;
+
+  -- The key has no bytes if the sort ignores all characters.
+  FUNCTION key_of(col varchar2) RETURN varchar2 IS
+  BEGIN
+    RETURN 'NVL2(' || col || ', ''x'' || RAWTOHEX(NLSSORT(' || col || ', ''NLS_SORT=' || sort || ''')), NULL)';
+  END;
+  PROCEDURE compare(condition varchar2, key_condition varchar2) IS
+  BEGIN
+    EXECUTE IMMEDIATE 'SELECT COUNT(*) || '' '' || SUM(a.id * b.id) FROM regress_char_a a, regress_char_b b WHERE ' || condition INTO a;
+    EXECUTE IMMEDIATE 'SELECT COUNT(*) || '' '' || SUM(a.id * b.id) FROM regress_char_ai a, regress_char_bi b WHERE ' || condition INTO b;
+    nrows := nrows + REGEXP_SUBSTR(a, '^[0-9]+');
+    IF a <> b THEN
+      RAISE NOTICE '%: % has % rows without and % with an index', sort, condition, a, b;
+    END IF;
+    IF key_condition IS NOT NULL THEN
+      EXECUTE IMMEDIATE 'SELECT COUNT(*) || '' '' || SUM(a.id * b.id) FROM regress_char_a a, regress_char_b b WHERE ' || key_condition INTO k;
+      IF a <> k THEN
+        RAISE NOTICE '%: % has % rows, and % with equal keys', sort, condition, a, k;
+      END IF;
+    END IF;
+  END;
+BEGIN
+  cols(1) := 'c'; cols(2) := 'cc'; cols(3) := 'c2'; cols(4) := 'n'; cols(5) := 'v'; cols(6) := 'v2'; cols(7) := 'x';
+  FOR i IN 1 .. 7 LOOP
+    FOR j IN 1 .. 7 LOOP
+      compare('a.' || cols(i) || ' = b.' || cols(j),
+        CASE WHEN i = j AND i < 7 THEN
+          key_of('a.' || cols(i)) || ' = ' || key_of('b.' || cols(j)) END);
+    END LOOP;
+    strings(1) := '''A'''; strings(2) := '''CHä'''; strings(3) := '''Ña  ''';
+    strings(4) := 'CAST(''SS'' AS varchar2(10))'; strings(5) := 'CAST(''ä'' AS char(300))';
+    FOR j IN 1 .. 5 LOOP
+      compare('b.id = 3 AND a.' || cols(i) || ' = ' || strings(j), NULL);
+      compare('b.id = 3 AND a.' || cols(i) || ' IN (''b'', ' || strings(j) || ', ''É'')', NULL);
+      compare('a.id = 3 AND b.' || cols(i) || ' BETWEEN ''B'' AND ' || strings(j), NULL);
+      compare('a.id = 3 AND b.' || cols(i) || ' LIKE ''%'' || ' || strings(j) || ' || ''%''', NULL);
+    END LOOP;
+  END LOOP;
+  RAISE NOTICE '%: % rows', sort, nrows;
+END;
+/
+CALL regress_char_check();
+SET enable_seqscan = off;
+CALL regress_char_check();
+SET enable_hashjoin = off;
+CALL regress_char_check();
+ALTER SESSION SET NLS_SORT = GERMAN_AI;
+CALL regress_char_check();
+RESET enable_hashjoin;
+CALL regress_char_check();
+RESET enable_seqscan;
+CALL regress_char_check();
+ALTER SESSION SET NLS_SORT = GERMAN;
+CALL regress_char_check();
+ALTER SESSION SET NLS_SORT = GENERIC_M_CI;
+CALL regress_char_check();
+ALTER SESSION SET NLS_SORT = GENERIC_M_AI;
+CALL regress_char_check();
+ALTER SESSION SET NLS_SORT = BINARY_AI;
+CALL regress_char_check();
+
+-- An index on the keys of a CHAR helps.
+ALTER SESSION SET NLS_SORT = GERMAN_AI;
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+EXPLAIN (COSTS OFF) SELECT id FROM regress_char_ai WHERE c = 'CHÄ';
+EXPLAIN (COSTS OFF) SELECT id FROM regress_char_bi WHERE c2 = 'CHÄ';
+-- bind variables
+DECLARE
+  v_bind varchar2(20) := 'Á';
+  c_bind char(20) := 'Á';
+  n1 int;
+  n2 int;
+BEGIN
+  EXECUTE IMMEDIATE 'SELECT COUNT(CASE WHEN c2 = :1 THEN 1 END), COUNT(CASE WHEN c2 = :2 THEN 1 END) FROM regress_char_bi' INTO n1, n2 USING v_bind, c_bind;
+  RAISE NOTICE '% and % rows', n1, n2;
+  SELECT COUNT(*) INTO n1 FROM regress_char_bi WHERE c2 = v_bind;
+  SELECT COUNT(*) INTO n2 FROM regress_char_bi WHERE c2 = c_bind;
+  RAISE NOTICE '% and % rows', n1, n2;
+END;
+/
+RESET enable_seqscan;
+RESET enable_bitmapscan;
+
+-- The blanks are characters of the string for LIKE, INSTR, REPLACE and the like.
+SELECT LENGTH(REPLACE(s.c, 'A', 'x')) AS replace12, LENGTH(TRANSLATE(s.c, 'A', 'x')) AS translate12, INSTR(s.c, ' ') AS instr3,
+    LENGTH(LTRIM(s.c, 'A')) AS ltrim11, LENGTH(RTRIM(s.c)) AS rtrim2, LENGTH(GREATEST(s.c, 'a')) AS greatest12,
+    COUNT(CASE WHEN s.c LIKE 'AB' THEN 1 END) AS like0, COUNT(CASE WHEN s.c LIKE 'AB %' THEN 1 END) AS like1
+  FROM (SELECT CAST('ab' AS char(12)) AS c FROM dual) s GROUP BY s.c;
+
+RESET nls_comp;
+RESET nls_sort;
+DROP PROCEDURE regress_char_check;
+DROP FUNCTION regress_char_string;
+DROP TABLE regress_char_a, regress_char_b, regress_char_ai, regress_char_bi;
+RESET client_min_messages;
