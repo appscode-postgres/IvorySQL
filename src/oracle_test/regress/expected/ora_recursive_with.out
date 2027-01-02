@@ -883,16 +883,16 @@ SELECT * FROM v_pg;
 (1 row)
 
 SELECT pg_get_viewdef('v_pg'::regclass) FROM dual;
-                      PG_GET_VIEWDEF('V_PG'::REGCLASS)                      
-----------------------------------------------------------------------------
-  WITH staff AS (                                                          +
-          SELECT staff_1.id,                                               +
-             staff_1.mgr,                                                  +
-             staff_1.name                                                  +
-            FROM rwith.staff staff_1                                       +
-           WHERE ((staff_1.id)::pg_catalog.float8 < (3)::pg_catalog.float8)+
-         )                                                                 +
-  SELECT count(*) AS c                                                     +
+      PG_GET_VIEWDEF('V_PG'::REGCLASS)      
+--------------------------------------------
+  WITH staff AS (                          +
+          SELECT staff_1.id,               +
+             staff_1.mgr,                  +
+             staff_1.name                  +
+            FROM rwith.staff staff_1       +
+           WHERE (staff_1.id < (3)::number)+
+         )                                 +
+  SELECT count(*) AS c                     +
     FROM staff;
 (1 row)
 

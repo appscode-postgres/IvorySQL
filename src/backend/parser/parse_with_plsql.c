@@ -329,6 +329,26 @@ withFuncAcceptsArgCount(WithFuncEntry *entry, int nargs)
 }
 
 /*
+ * withFuncAcceptsArgTypes — do the arguments have these types, or ones that are
+ * cast implicitly?  The remaining parameters have defaults.
+ */
+static bool
+withFuncAcceptsArgTypes(WithFuncEntry *entry, int nargs, const Oid *argtypes)
+{
+	int			i = 0;
+
+	foreach_oid(expected, entry->argtypes)
+	{
+		if (i >= nargs)
+			break;
+		if (!can_coerce_type(1, &argtypes[i], &expected, COERCION_IMPLICIT))
+			return false;
+		i++;
+	}
+	return true;
+}
+
+/*
  * withFuncChooseConverted — find the WITH-clause function that accepts the
  * arguments after the conversions in parse_ora_args.c.
  *
@@ -488,6 +508,30 @@ withFuncLookup(ParseState *pstate, List *funcname, List **fargs,
 		if (choice == NULL)
 			return FUNCDETAIL_NOTFOUND;
 	}
+	else
+	{
+		/* If several functions accept the arguments, choose the closest one */
+		int			matches = 0;
+
+		foreach_ptr(WithFuncEntry, entry, pstate->p_with_func_list)
+		{
+			if (strcmp(entry->funcname, fname) == 0 &&
+				withFuncAcceptsArgCount(entry, nargs) &&
+				withFuncAcceptsArgTypes(entry, nargs, argtypes))
+				matches++;
+		}
+		if (matches == 0)
+			return FUNCDETAIL_NOTFOUND;
+		if (matches > 1)
+		{
+			bool		ambiguous;
+
+			choice = withFuncChooseConverted(pstate, fname, nargs, argtypes,
+											 &ambiguous);
+			if (choice == NULL)
+				return FUNCDETAIL_MULTIPLE;
+		}
+	}
 
 	foreach(lc, pstate->p_with_func_list)
 	{
@@ -496,13 +540,13 @@ withFuncLookup(ParseState *pstate, List *funcname, List **fargs,
 		int			i;
 		ListCell   *alc;
 
+		if (choice != NULL && entry != choice)
+			continue;
 		if (strcmp(entry->funcname, fname) != 0)
 			continue;
 
 		nentryargs = list_length(entry->argtypes);
 
-		if (converted && entry != choice)
-			continue;
 		if (!withFuncAcceptsArgCount(entry, nargs))
 			continue;
 
@@ -510,18 +554,8 @@ withFuncLookup(ParseState *pstate, List *funcname, List **fargs,
 		 * All provided argument types must be implicitly coercible, unless we
 		 * have chosen this entry with the help of other conversions.
 		 */
-		i = 0;
-		foreach(alc, entry->argtypes)
-		{
-			Oid			expected = lfirst_oid(alc);
-
-			if (i >= nargs)
-				break;			/* remaining params covered by defaults */
-			if (!converted &&
-				!can_coerce_type(1, &argtypes[i], &expected, COERCION_IMPLICIT))
-				goto next_entry;
-			i++;
-		}
+		if (!converted && !withFuncAcceptsArgTypes(entry, nargs, argtypes))
+			continue;
 
 		/* Match found — populate output parameters */
 		*funcid = (Oid) entry->funcindex;
@@ -572,8 +606,6 @@ withFuncLookup(ParseState *pstate, List *funcname, List **fargs,
 		*argdefaults = NIL;
 
 		return entry->is_proc ? FUNCDETAIL_PROCEDURE : FUNCDETAIL_NORMAL;
-
-next_entry:;
 	}
 
 	return FUNCDETAIL_NOTFOUND;

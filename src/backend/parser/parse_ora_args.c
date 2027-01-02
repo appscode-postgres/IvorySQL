@@ -149,6 +149,22 @@ is_integer_type(Oid type)
 	return type == INT2OID || type == INT4OID || type == INT8OID;
 }
 
+static bool
+is_floating_type(Oid type)
+{
+	return type == FLOAT4OID || type == FLOAT8OID ||
+		type == BINARY_FLOATOID || type == BINARY_DOUBLEOID;
+}
+
+/*
+ * Is this a number of any type, or a domain over one?
+ */
+bool
+OraIsNumberType(Oid type)
+{
+	return type_class(getBaseType(type)) == ARGCLASS_NUMERIC;
+}
+
 /*
  * Can a value of the first type be passed without these rules?
  */
@@ -313,6 +329,9 @@ conversion_distance(Oid source, Oid target, bool *crosses, bool *narrows)
  *	   one for any other argument, or else
  *	4. has NUMBER where the other one has numeric, if that is the only
  *	   difference.
+ *
+ * If one of the numbers is a floating-point one, the other ones are converted
+ * to that type rather than to NUMBER, as in Oracle.
  */
 static MatchOrder
 compare_candidates(int nargs, const Oid *argtypes,
@@ -326,9 +345,18 @@ compare_candidates(int nargs, const Oid *argtypes,
 	bool		number_first = false;
 	bool		numeric_first = false;
 	bool		other_types = false;
+	bool		floating = false;
 
 	for (int i = 0; i < nargs; i++)
 	{
+		if (declared1[i] != declared2[i] &&
+			is_floating_type(getBaseType(argtypes[i])))
+			floating = true;
+	}
+
+	for (int i = 0; i < nargs; i++)
+	{
+		Oid			argtype = argtypes[i];
 		bool		crosses1,
 					crosses2;
 		bool		narrows1,
@@ -336,9 +364,14 @@ compare_candidates(int nargs, const Oid *argtypes,
 		int			rank1,
 					rank2;
 
-		rank1 = conversion_distance(argtypes[i], declared1[i],
+		if (floating && OraIsNumberType(argtype) &&
+			!is_floating_type(getBaseType(argtype)) &&
+			!is_integer_type(declared1[i]) && !is_integer_type(declared2[i]))
+			argtype = FLOAT8OID;
+
+		rank1 = conversion_distance(argtype, declared1[i],
 									&crosses1, &narrows1);
-		rank2 = conversion_distance(argtypes[i], declared2[i],
+		rank2 = conversion_distance(argtype, declared2[i],
 									&crosses2, &narrows2);
 
 		ncrosses += (int) crosses1 - (int) crosses2;
@@ -478,13 +511,6 @@ find_varying_numbers(int nargs, const Oid *argtypes,
 			return false;
 	}
 	return true;
-}
-
-static bool
-is_floating_type(Oid type)
-{
-	return type == FLOAT4OID || type == FLOAT8OID ||
-		type == BINARY_FLOATOID || type == BINARY_DOUBLEOID;
 }
 
 /*

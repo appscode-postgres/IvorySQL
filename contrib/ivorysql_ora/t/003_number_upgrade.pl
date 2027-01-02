@@ -35,7 +35,9 @@ ora_sql(q{
 	CREATE VIEW v AS SELECT id, round(a) AS r, round(a, 1) AS r1, power(a, 2) AS p FROM t;
 });
 
-my $view = q{SELECT * FROM v WHERE id IN (25, 33) ORDER BY id};
+# POWER has a numeric result there.  Version 1.1 stored the quotients with zeros at
+# the end, which a dump doesn't write, so don't compare the zeros of the result.
+my $view = q{SELECT id, r, r1, p::number FROM v WHERE id IN (25, 33) ORDER BY id};
 my $before = ora_sql($view);
 
 ora_sql('ALTER EXTENSION ivorysql_ora UPDATE');
@@ -43,6 +45,8 @@ is( ora_sql(q{SELECT extversion FROM pg_extension WHERE extname = 'ivorysql_ora'
 	'1.2',
 	'upgrade to the default version');
 is(ora_sql($view), $before, 'a view keeps its functions');
+my $viewdef = q{SELECT pg_get_viewdef('public.v'::regclass)};
+my $definition = ora_sql($viewdef);
 
 # The old indexes still work for the functions they were made with.
 ora_sql(q{INSERT INTO t VALUES (2000, 2.5)});
@@ -84,6 +88,8 @@ $node->command_ok(
 $node->safe_psql('restored', "\\i $dump", connect_to_oraport => 1);
 is($node->safe_psql('restored', $view, connect_to_oraport => 1),
 	$before, 'the restored view has the same rows');
+is($node->safe_psql('restored', $viewdef, connect_to_oraport => 1),
+	$definition, 'the restored view has the same functions');
 is($node->safe_psql('restored', $months, connect_to_oraport => 1),
 	'number|1', 'the restored index on MONTHS_BETWEEN');
 my ($ret, $stdout, $stderr) = $node->psql('restored',

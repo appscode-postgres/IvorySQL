@@ -733,13 +733,13 @@ SELECT pg_get_viewdef('ia_old'::regclass);
 (1 row)
 
 SELECT pg_get_viewdef('ia_new'::regclass);
-                          pg_get_viewdef                          
-------------------------------------------------------------------
-  SELECT ((id)::sys.number OPERATOR(sys.+) (1)::sys.number) AS a,+
-     (OPERATOR(sys.-) (id)::sys.number) AS b,                    +
-     ((id)::sys.number OPERATOR(sys.-) (b)::sys.number) AS c,    +
-     ((id)::sys.number OPERATOR(sys.*) (2)::sys.number) AS d,    +
-     sys.abs((id)::sys.number) AS e                              +
+                   pg_get_viewdef                   
+----------------------------------------------------
+  SELECT ((id)::sys.number + (1)::sys.number) AS a,+
+     (- (id)::sys.number) AS b,                    +
+     ((id)::sys.number - (b)::sys.number) AS c,    +
+     ((id)::sys.number * (2)::sys.number) AS d,    +
+     sys.abs((id)::sys.number) AS e                +
     FROM ia;
 (1 row)
 
