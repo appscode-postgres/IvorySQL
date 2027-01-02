@@ -142,16 +142,25 @@ is( near_query(q{
 	DELETE FROM near_t WHERE id = 3;}), "0043 BC|-0043", 'a year BC');
 is($far->safe_psql('postgres', 'SELECT count(*) FROM far_t WHERE id = 3'), 0, 'no row left');
 
-# Arrays and domains of these types
+# Arrays and domains of these types.  The check of a domain has the formats of the
+# session, also for a value that comes from the far server.
 $far->safe_psql('postgres', q{
 	CREATE DOMAIN day AS date CHECK (value > to_date('2000-01-01', 'YYYY-MM-DD', 'NLS_CALENDAR=GREGORIAN'));
 	CREATE TABLE far_a (a date[], b day);}, %ora);
 is( near_query(q{
 	CREATE DOMAIN day AS date CHECK (value > to_date('2000-01-01', 'YYYY-MM-DD'));
+	CREATE FUNCTION is_slashed(d date) RETURN boolean IS
+	BEGIN
+	  RETURN to_char(d) LIKE '__/__/____' AND d || '' LIKE '__/__/____' AND d > '01/02/2000';
+	END;
+	/
+	CREATE DOMAIN slashed_day AS date CHECK (is_slashed(value));
 	CREATE FOREIGN TABLE far_a (a date[], b day) SERVER far OPTIONS (schema_name 'public');
 	INSERT INTO far_a VALUES (ARRAY[DATE '2026-02-01', DATE '2026-03-04'], '05/04/2026');
-	SELECT * FROM far_a WHERE b = '05/04/2026';}),
-	'{01/02/2026,04/03/2026}|05/04/2026', 'array and domain');
+	SELECT * FROM far_a WHERE b = '05/04/2026';
+	CREATE FOREIGN TABLE far_s (a date[], b slashed_day) SERVER far OPTIONS (schema_name 'public', table_name 'far_a');
+	SELECT b, a FROM far_s;}),
+	"{01/02/2026,04/03/2026}|05/04/2026\n05/04/2026|{01/02/2026,04/03/2026}", 'array and domain');
 
 # Conditions and sorting that the far server does.  Its sort is another one.
 $far->safe_psql('postgres', "ALTER DATABASE postgres SET nls_sort = 'FRENCH'");
@@ -260,6 +269,9 @@ $near->safe_psql('postgres', qq{
 	ALTER DATABASE postgres SET nls_timestamp_tz_format = 'DD/MM/YYYY HH24:MI TZR';
 	ALTER DATABASE postgres SET nls_numeric_characters = ',.';
 	CREATE TABLE far_t ($columns);
+	CREATE DOMAIN checked_day AS date
+	  CHECK (to_char(value) LIKE '__/__/____' AND value || '' LIKE '__/__/____');
+	ALTER TABLE far_t ALTER COLUMN d TYPE checked_day;
 	CREATE TABLE log (s varchar2(50));}, %ora);
 # a trigger has the formats of the database
 $near->safe_psql('postgres', q{
