@@ -126,11 +126,13 @@ typedef struct PortalData
 	 * created or used in.  If the portal is held over from a previous
 	 * transaction, both subxids are InvalidSubTransactionId.  Otherwise,
 	 * createSubid is the creating subxact and activeSubid is the last subxact
-	 * in which we ran the portal.
+	 * in which we ran the portal.  activeLevel is only valid while the portal
+	 * is active.
 	 */
 	SubTransactionId createSubid;	/* the creating subxact */
 	SubTransactionId activeSubid;	/* the last subxact with activity */
 	int			createLevel;	/* creating subxact's nesting level */
+	int			activeLevel;	/* nesting level of activeSubid */
 
 	/*
 	 * The user and the security context when the portal was started, see

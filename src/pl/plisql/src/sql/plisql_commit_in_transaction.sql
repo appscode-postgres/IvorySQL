@@ -121,6 +121,45 @@ end;
 /
 savepoint z; call c(1); savepoint z; call sp(1); call r(1); commit;
 select count(*) from t; select count(*) from pg_cursors;
+-- 16 errors in calls with the extended protocol, before a commit in the same transaction
+create procedure bad(n int) is begin insert into t values (100); if n > 0 then bad(n - 1); else raise zero_divide; end if; end;
+/
+create function fbad return int is begin raise zero_divide; return 1; end;
+/
+truncate t;
+set ivorysql.statement_rollback = on;
+begin; insert into t values (1);
+do $$ begin raise no_data_found; end; $$ \bind \g
+do $$ begin commit; end; $$ \bind \g
+call bad(0) \bind \g
+call bad(2) \bind \g
+call bad(2) \bind \g
+call c(10) \bind \g
+select fbad() from dual \bind \g
+declare k cursor for select 1 / (2 - g) from generate_series(1, 3) g \bind \g
+fetch 1 k \bind \g
+fetch 1 k \bind \g
+call c(20);
+call bad(0) \bind \g
+call r(30) \bind \g
+commit;
+select rows() from dual; truncate t;
+\startpipeline
+begin \bind \sendpipeline
+insert into t values (1) \bind \sendpipeline
+call bad(1) \bind \sendpipeline
+insert into t values (2) \bind \sendpipeline
+\syncpipeline
+call c(10) \bind \sendpipeline
+commit \bind \sendpipeline
+\endpipeline
+select rows() from dual; truncate t;
+reset ivorysql.statement_rollback;
+-- the same with a savepoint of the client
+begin; savepoint a; call bad(1) \bind \g
+rollback to a; call c(10) \bind \g
+commit;
+select rows() from dual; truncate t;
 set client_min_messages = warning;
 drop schema ct cascade;
 reset client_min_messages; reset search_path;
