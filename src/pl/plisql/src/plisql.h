@@ -925,6 +925,10 @@ typedef struct PLiSQL_exception_block
 	int			sqlerrm_varno;
 	int			sqlcode_varno;
 	List	   *exc_list;		/* List of WHEN clauses */
+	bool		ends_rows;		/* Or is it the block around the body of a
+								 * pipelined function, which just ends with
+								 * NO_DATA_FOUND if a query calls it?  Nothing
+								 * else is set then. */
 }			PLiSQL_exception_block;
 
 /*
@@ -1817,6 +1821,8 @@ typedef struct PLiSQL_execstate
 	uint64		table_lobs_returned;
 	bool		lob_in_place;	/* it has changed the caller's variable */
 	bool		called_by_sql;	/* and not by an expression of PL/iSQL */
+	bool		called_by_query;	/* the same, known from the beginning, and
+									 * also set if the client calls it */
 
 	Oid			fn_rettype;		/* info about declared function rettype */
 	bool		retistuple;
@@ -2352,6 +2358,8 @@ typedef struct PLiSQL_routine_state
 	bool		sql_running;	/* is an error now the one of a statement? */
 	int64		forall_rows;	/* rows of the iterations before that */
 	bool		in_query;		/* does another kind of SQL run, like FETCH? */
+	bool		autonomous_call;	/* estate is NULL for an autonomous
+									 * transaction, but PL/iSQL calls it */
 	int			loop_level;		/* number of cursor loops, here and in callers */
 	ErrorData  *error;			/* for SQLCODE: the error being handled, here or
 								 * in a caller */

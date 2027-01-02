@@ -275,8 +275,11 @@ SELECT px_end('zero') AS e FROM dual;
 ERROR:  division by zero
 CONTEXT:  PL/iSQL function px_end(varchar2) line 10 at assignment
 SELECT px_end('no data') AS e FROM dual;
-ERROR:  query returned no rows
-CONTEXT:  PL/iSQL function px_end(varchar2) line 6 at SQL statement
+   e   
+-------
+ {1,2}
+(1 row)
+
 SELECT px_end('needed') AS e FROM dual;
 ERROR:  no more rows needed
 CONTEXT:  PL/iSQL function px_end(varchar2) line 8 at RAISE
