@@ -11098,6 +11098,7 @@ exec_dynamic_transaction(PLiSQL_execstate * estate, const char *querystr)
 			return true;
 		case TRANS_STMT_COMMIT:
 			commit.chain = command->chain;
+			commit.write_options = command->options;
 			(void) exec_stmt_commit(estate, &commit);
 			return true;
 		case TRANS_STMT_ROLLBACK:
