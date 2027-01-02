@@ -59,4 +59,7 @@ typedef enum
 	NLS_LENGTH_CHAR
 } NlsLengthSemantics;
 extern int       bootstrap_database_mode;
+
+extern int	enter_oracle_mode(void);
+extern void leave_oracle_mode(int nestlevel);
 #endif							/* ORA_COMPATIBLE_H */

@@ -2992,6 +2992,23 @@ exec_exception_handler(PLiSQL_execstate * estate, PLiSQL_stmt_block * block,
 }
 
 /*
+ * The mode is changed for the whole session, and so also for the rest of the
+ * routine.  But PL/iSQL needs Oracle mode.  Its expressions could only be parsed
+ * if that had happened before, with the types and functions of the other mode.
+ * So don't let it go on, nor leave it to chance which statement fails.
+ */
+static inline void
+check_oracle_mode(PLiSQL_execstate *estate)
+{
+	if (unlikely(compatible_db != ORA_PARSER) && estate->oracle_mode)
+		ereport(ERROR,
+				(errcode(ERRCODE_CANT_CHANGE_RUNTIME_PARAM),
+				 errmsg("PL/iSQL code cannot change \"%s\" to \"%s\"",
+						"ivorysql.compatible_mode", "pg"),
+				 errhint("Use SET outside of PL/iSQL, or call a function in another language that has a SET clause.")));
+}
+
+/*
  * Initialize the variables that a block declares.
  */
 static void
@@ -3123,6 +3140,7 @@ exec_stmt_block(PLiSQL_execstate * estate, PLiSQL_stmt_block * block)
 	 * First initialize all variables declared in this block
 	 */
 	exec_init_block_variables(estate, block);
+	check_oracle_mode(estate);
 	forget_escaping_error();
 
 	if (block->exceptions)
@@ -3543,6 +3561,8 @@ exec_stmts(PLiSQL_execstate * estate, List *stmts)
 		/* Let the plugin know that we have finished executing this statement */
 		if (*plisql_plugin_ptr && (*plisql_plugin_ptr)->stmt_end)
 			((*plisql_plugin_ptr)->stmt_end) (estate, stmt);
+
+		check_oracle_mode(estate);
 
 		if (!only_calculates(stmt))
 			plisql_keep_statement(estate);
@@ -9600,6 +9620,7 @@ plisql_estate_setup(PLiSQL_execstate * estate,
 
 	estate->func = func;
 	estate->compile_only = false;
+	estate->oracle_mode = (compatible_db == ORA_PARSER);
 	estate->outer_estate = NULL;
 	estate->trigdata = NULL;
 	estate->evtrigdata = NULL;

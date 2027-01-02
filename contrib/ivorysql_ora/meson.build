@@ -229,6 +229,7 @@ tests += {
       't/011_system_triggers.pl',
       't/012_nls_file.pl',
       't/013_nls_remote.pl',
+      't/015_plisql_background.pl',
     ],
   },
 }
