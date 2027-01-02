@@ -38,6 +38,7 @@
 #include "commands/ora_trigger.h"
 #include "nodes/makefuncs.h"
 #include "parser/parse_expr.h"
+#include "parser/scansup.h"
 #include "port/pg_bitutils.h"
 #include "utils/array.h"
 #include "utils/builtins.h"
@@ -411,12 +412,29 @@ plisql_trigger_funccall_hook(ParseState *pstate, FuncCall *fn)
 		IsA(linitial(fn->args), NamedArgExpr))
 		return NULL;
 
+	/*
+	 * A constant gets the upper case that names have, which doesn't depend on a
+	 * locale; upper() is good enough for others.
+	 */
+	arg = linitial(fn->args);
+	if (IsA(arg, A_Const) && !((A_Const *) arg)->isnull &&
+		IsA(&((A_Const *) arg)->val, String))
+	{
+		char	   *name = strVal(&((A_Const *) arg)->val);
+
+		arg = copyObject(arg);
+		((A_Const *) arg)->val.sval.sval =
+			upcase_identifier(name, strlen(name), false, false);
+	}
 	cast = makeNode(TypeCast);
-	cast->arg = linitial(fn->args);
+	cast->arg = arg;
 	cast->typeName = SystemTypeName("text");
 	cast->location = -1;
-	arg = (Node *) makeFuncCall(SystemFuncName("upper"), list_make1(cast),
-								COERCE_EXPLICIT_CALL, fn->location);
+	if (IsA(arg, A_Const))
+		arg = (Node *) cast;
+	else
+		arg = (Node *) makeFuncCall(SystemFuncName("upper"), list_make1(cast),
+									COERCE_EXPLICIT_CALL, fn->location);
 	cref = makeNode(ColumnRef);
 	cref->fields = list_make1(makeString(UPDATED_COLUMNS_NAME));
 	cref->location = fn->location;
@@ -475,13 +493,21 @@ plisql_trigger_updated_columns(TriggerData *trigdata)
 		{
 			AttrNumber	attnum = i + FirstLowInvalidHeapAttributeNumber;
 			char	   *name;
+			char	   *upper;
+			char	   *other;
 
 			if (attnum <= 0)
 				continue;
 			name = NameStr(TupleDescAttr(tupdesc, attnum - 1)->attname);
-			name = str_toupper(name, strlen(name), DEFAULT_COLLATION_OID);
-			astate = accumArrayResult(astate, CStringGetTextDatum(name),
+			upper = upcase_identifier(name, strlen(name), false, false);
+			astate = accumArrayResult(astate, CStringGetTextDatum(upper),
 									  false, TEXTOID, CurrentMemoryContext);
+
+			/* what upper() returns, see plisql_trigger_funccall_hook */
+			other = str_toupper(name, strlen(name), DEFAULT_COLLATION_OID);
+			if (strcmp(other, upper) != 0)
+				astate = accumArrayResult(astate, CStringGetTextDatum(other),
+										  false, TEXTOID, CurrentMemoryContext);
 		}
 	}
 

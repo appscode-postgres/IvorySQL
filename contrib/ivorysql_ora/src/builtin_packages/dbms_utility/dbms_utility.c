@@ -130,7 +130,7 @@ apply_identifier_case_switch(const char *ident)
 
 	if (identifier_case_switch == LOWERCASE)
 	{
-		if (is_all_upper(ident, len))
+		if (identifier_is_upper(ident, len))
 			return downcase_identifier(ident, len, false, false);
 		return pstrdup(ident);
 	}

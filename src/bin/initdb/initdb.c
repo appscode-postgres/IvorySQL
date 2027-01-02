@@ -72,6 +72,7 @@
 #include "catalog/pg_database_d.h"
 #include "common/file_perm.h"
 #include "common/file_utils.h"
+#include "common/ident_fold.h"
 #include "common/logging.h"
 #include "common/pg_prng.h"
 #include "common/restricted_token.h"
@@ -3345,6 +3346,19 @@ initialize_data_directory(void)
 }
 
 
+/* Does this name have no lower case letter?  As in the server at the login. */
+static bool
+is_upper_name(const char *name)
+{
+	char	   *upper = pg_strdup(name);
+	bool		result;
+
+	upper[ident_fold_utf8(upper, strlen(upper), true)] = '\0';
+	result = strcmp(upper, name) == 0;
+	pg_free(upper);
+	return result;
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -3710,11 +3724,10 @@ main(int argc, char *argv[])
 
 	/* Oracle compatibility: transform uppercase usernames to lowercase. */
 	if (database_mode == DB_ORACLE && username != NULL
-		&& is_all_upper(username, strlen(username)))
+		&& is_upper_name(username))
 	{
-		char *lowerusername = username;
-		username = down_character(username, strlen(username));
-		free(lowerusername);
+		username = pg_strdup(username);
+		username[ident_fold_utf8(username, strlen(username), false)] = '\0';
 	}
 
 	printf(_("The files belonging to this database system will be owned "

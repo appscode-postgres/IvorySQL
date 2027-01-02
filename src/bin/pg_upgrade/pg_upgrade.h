@@ -154,6 +154,12 @@ extern bool pg_cluster_within_oracle_mode;
 #define CHAR_DEDUPLICATION_CAT_VER 202701072
 
 /*
+ * In Oracle mode, all letters of names without double quotes are converted since
+ * this catalog version, see identifier_names.c
+ */
+#define IDENTIFIER_FOLDING_CAT_VER 202701087
+
+/*
  * Each relation is represented by a relinfo structure.
  */
 typedef struct
@@ -532,6 +538,9 @@ MultiXactOffset rewrite_multixacts(MultiXactId from_multi, MultiXactId to_multi)
 
 /* char_indexes.c */
 void		check_for_char_indexes(ClusterInfo *cluster, bool check_mode);
+
+/* identifier_names.c */
+void		check_for_identifier_names(ClusterInfo *cluster);
 
 /* nls_file.c */
 

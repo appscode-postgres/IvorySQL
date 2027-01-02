@@ -163,7 +163,7 @@ catalog_name(const char *str, int len, bool quoted)
 
 	if (!quoted ||
 		(enable_case_switch && identifier_case_switch == LOWERCASE &&
-		 is_all_upper(result, len)))
+		 identifier_is_upper(result, len)))
 		result = downcase_identifier(result, len, false, false);
 	else if (enable_case_switch && identifier_case_switch == INTERCHANGE)
 		result = identifier_case_transform(result, len);

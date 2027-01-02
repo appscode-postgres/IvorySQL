@@ -29,6 +29,7 @@
  *-------------------------------------------------------------------------
  */
 #include "postgres.h"
+#include "parser/scansup.h"
 
 #include "access/autonomous.h"
 #include "access/xact.h"
@@ -276,7 +277,7 @@ sched_parse_name_part(const char **pp, const char *raw, const char *what)
 	{
 		while (*p != '\0' && *p != '.')
 		{
-			appendStringInfoChar(&buf, pg_toupper((unsigned char) *p));
+			appendStringInfoChar(&buf, *p);
 			p++;
 		}
 
@@ -289,6 +290,8 @@ sched_parse_name_part(const char **pp, const char *raw, const char *what)
 		while (buf.len > 0 &&
 			   (buf.data[buf.len - 1] == ' ' || buf.data[buf.len - 1] == '\t'))
 			buf.data[--buf.len] = '\0';
+		strcpy(buf.data, upcase_identifier(buf.data, buf.len, false, false));
+		buf.len = strlen(buf.data);
 	}
 
 	if (buf.len == 0 || buf.len > SCHED_MAX_NAME_LEN)
@@ -374,7 +377,7 @@ sched_parse_name(const char *raw, const char *what, SchedName *result)
 		roleid = get_role_oid(part1, true);
 		if (!OidIsValid(roleid))
 		{
-			char	   *lower = str_tolower(part1, strlen(part1), DEFAULT_COLLATION_OID);
+			char	   *lower = downcase_identifier(part1, strlen(part1), false, false);
 
 			roleid = get_role_oid(lower, true);
 			if (OidIsValid(roleid))
