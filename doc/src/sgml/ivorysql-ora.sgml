@@ -789,6 +789,14 @@ ALTER SESSION SET NLS_SORT = BINARY;
       sorted by have at most 2000 bytes.  These are about 1000 letters.
      </para>
     </listitem>
+    <listitem>
+     <para>
+      Blanks at the end of a <type>CHAR</type> don't count, as in all sorts other
+      than <literal>BINARY</literal>, and the result of <function>NLSSORT</function>
+      doesn't have them.  In a <type>VARCHAR2</type> they count, and the shorter
+      string is first.
+     </para>
+    </listitem>
    </itemizedlist>
    <literal>XGERMAN</literal>, <literal>XGERMAN_S</literal> and
    <literal>XFRENCH</literal> only differ from that in the special cases.

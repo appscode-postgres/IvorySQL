@@ -1152,6 +1152,29 @@ ParseFuncOrColumnInternal(ParseState *pstate, List *funcname, List *fargs,
 									 proc_call, location);
 	}
 
+	/* NLSSORT of a CHAR is another function, as blanks at the end don't count */
+	if (fdresult == FUNCDETAIL_NORMAL && ORA_PARSER == compatible_db &&
+		!is_column && function_from == FUNC_FROM_PG_PROC &&
+		(nargs == 1 || nargs == 2) &&
+		(getBaseType(actual_arg_types[0]) == ORACHARCHAROID ||
+		 getBaseType(actual_arg_types[0]) == ORACHARBYTEOID ||
+		 getBaseType(actual_arg_types[0]) == BPCHAROID) &&
+		get_func_namespace(funcid) == PG_SYS_NAMESPACE &&
+		strcmp(get_func_name(funcid), "nlssort") == 0)
+	{
+		Oid			types[2] = {BPCHAROID, TEXTOID};
+		Oid			char_funcid = LookupFuncName(list_make2(makeString("sys"),
+															makeString("_nlssort_char")),
+												 nargs, types, true);
+
+		if (OidIsValid(char_funcid))
+		{
+			funcid = char_funcid;
+			declared_arg_types = palloc_array(Oid, nargs);
+			memcpy(declared_arg_types, types, nargs * sizeof(Oid));
+		}
+	}
+
 	/* ROUND(:1, :2) and TRUNC(:1, :2) are about a number, not a date */
 	if (fdresult == FUNCDETAIL_MULTIPLE && ORA_PARSER == compatible_db &&
 		!is_column && nargs == 2 && argnames == NIL &&

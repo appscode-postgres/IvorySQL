@@ -341,6 +341,47 @@ make_sort_key(text *arg, OraSort sort)
 	return result;
 }
 
+/* Is the type that the operator or function is declared with a kind of CHAR? */
+static bool
+compares_char(FunctionCallInfo fcinfo)
+{
+	if (fcinfo->flinfo->fn_extra == NULL)
+	{
+		Oid		   *argtypes;
+		int			nargs;
+		bool	   *is_char = MemoryContextAlloc(fcinfo->flinfo->fn_mcxt, sizeof(bool));
+
+		(void) get_func_signature(fcinfo->flinfo->fn_oid, &argtypes, &nargs);
+		*is_char = argtypes[0] != TEXTOID;
+		pfree(argtypes);
+		fcinfo->flinfo->fn_extra = is_char;
+	}
+	return *(bool *) fcinfo->flinfo->fn_extra;
+}
+
+/* A string without the blanks at its end */
+static text *
+without_blanks(text *str)
+{
+	const char *data = VARDATA_ANY(str);
+	int			len = VARSIZE_ANY_EXHDR(str);
+
+	if (len == 0 || data[len - 1] != ' ')
+		return str;
+	while (len > 0 && data[len - 1] == ' ')
+		len--;
+	return cstring_to_text_with_len(data, len);
+}
+
+/* The string in the first argument, where blanks at the end of CHAR don't count */
+static text *
+string_arg(FunctionCallInfo fcinfo)
+{
+	text	   *str = PG_GETARG_TEXT_PP(0);
+
+	return compares_char(fcinfo) ? without_blanks(str) : str;
+}
+
 /*
  * _ora_sort_key(string, sort): what queries are sorted by with NLS_SORT, see
  * ora_sort.c.  The sort is a value of OraSort.
@@ -348,7 +389,7 @@ make_sort_key(text *arg, OraSort sort)
 Datum
 ora_sort_key(PG_FUNCTION_ARGS)
 {
-	PG_RETURN_BYTEA_P(make_sort_key(PG_GETARG_TEXT_PP(0), (OraSort) PG_GETARG_INT32(1)));
+	PG_RETURN_BYTEA_P(make_sort_key(string_arg(fcinfo), (OraSort) PG_GETARG_INT32(1)));
 }
 
 /*
@@ -356,8 +397,7 @@ ora_sort_key(PG_FUNCTION_ARGS)
  * collation says which sort that is, and exists only for this.  Queries use them
  * where a key can't be another column, see ora_sort.c.
  *
- * For CHAR, blanks at the end don't count, as in the conversion to TEXT that the
- * argument of _ora_sort_key() goes through.
+ * For CHAR, blanks at the end don't count, as in _ora_sort_key().
  */
 static OraSort
 collation_sort(Oid collation)
@@ -387,20 +427,11 @@ datum_sort_key(Datum value, OraSort sort, bool is_char)
 
 	if (is_char)
 	{
-		const char *data = VARDATA_ANY(str);
-		int			len = VARSIZE_ANY_EXHDR(str);
+		text	   *stripped = without_blanks(str);
 
-		if (len > 0 && data[len - 1] == ' ')
-		{
-			text	   *stripped;
-
-			while (len > 0 && data[len - 1] == ' ')
-				len--;
-			stripped = cstring_to_text_with_len(data, len);
-			if ((Pointer) str != DatumGetPointer(value))
-				pfree(str);
-			str = stripped;
-		}
+		if (stripped != str && (Pointer) str != DatumGetPointer(value))
+			pfree(str);
+		str = stripped;
 	}
 	key = make_sort_key(str, sort);
 	if ((Pointer) str != DatumGetPointer(value))
@@ -422,24 +453,6 @@ compare_by_key(Datum a, Datum b, OraSort sort, bool is_char)
 	pfree(key_a);
 	pfree(key_b);
 	return result;
-}
-
-/* Is the type that the operator or function is declared with a kind of CHAR? */
-static bool
-compares_char(FunctionCallInfo fcinfo)
-{
-	if (fcinfo->flinfo->fn_extra == NULL)
-	{
-		Oid		   *argtypes;
-		int			nargs;
-		bool	   *is_char = MemoryContextAlloc(fcinfo->flinfo->fn_mcxt, sizeof(bool));
-
-		(void) get_func_signature(fcinfo->flinfo->fn_oid, &argtypes, &nargs);
-		*is_char = argtypes[0] != TEXTOID;
-		pfree(argtypes);
-		fcinfo->flinfo->fn_extra = is_char;
-	}
-	return *(bool *) fcinfo->flinfo->fn_extra;
 }
 
 #define COMPARE_ARGS() \
@@ -586,7 +599,7 @@ parse_nls_sort(text *param)
 
 /*
  * NLSSORT: the bytes that a string is sorted by.  With one argument, queries get
- * the sort of the session from ora_sort.c.
+ * the sort of the session from ora_sort.c.  BINARY keeps the blanks of CHAR.
  */
 Datum
 ora_nlssort(PG_FUNCTION_ARGS)
@@ -599,7 +612,7 @@ ora_nlssort(PG_FUNCTION_ARGS)
 	size_t		len;
 
 	if (name != NULL && known != ORA_SORT_BINARY)
-		PG_RETURN_BYTEA_P(make_sort_key(PG_GETARG_TEXT_PP(0), known));
+		PG_RETURN_BYTEA_P(make_sort_key(string_arg(fcinfo), known));
 
 	if (name == NULL)
 		ereport(ERROR,

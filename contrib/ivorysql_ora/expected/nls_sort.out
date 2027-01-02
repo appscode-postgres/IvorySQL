@@ -138,9 +138,9 @@ SELECT '<' || code || '>' AS c, id FROM regress_sort ORDER BY code NULLS FIRST, 
 ------------+----
  <>         |  9
  <a-b     > | 10
- <äpfel  >  |  2
  <apfel   > |  4
  <Apfel   > |  3
+ <äpfel  >  |  2
  <straße >  |  7
  <strasse > |  8
  <Übung  >  |  5
@@ -878,10 +878,10 @@ SELECT * FROM regress_sort_v FETCH FIRST 3 ROWS ONLY;
 CREATE INDEX regress_sort_i ON regress_sort (NLSSORT(name, 'NLS_SORT=GERMAN'));
 CREATE INDEX regress_sort_i2 ON regress_sort (NLSSORT(code, 'NLS_SORT = french'));
 SELECT indexdef FROM pg_indexes WHERE tablename = 'regress_sort' AND indexname LIKE 'regress_sort_i%' ORDER BY indexname COLLATE "C";
-                                             indexdef                                             
---------------------------------------------------------------------------------------------------
+                                            indexdef                                             
+-------------------------------------------------------------------------------------------------
  CREATE INDEX regress_sort_i ON public.regress_sort USING btree (_ora_sort_key((name)::text, 1))
- CREATE INDEX regress_sort_i2 ON public.regress_sort USING btree (_ora_sort_key((code)::text, 2))
+ CREATE INDEX regress_sort_i2 ON public.regress_sort USING btree (_ora_sort_key(code, 2))
 (2 rows)
 
 SET enable_seqscan = off;

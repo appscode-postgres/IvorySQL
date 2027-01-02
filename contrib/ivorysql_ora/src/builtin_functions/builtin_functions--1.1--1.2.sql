@@ -1709,6 +1709,32 @@ AS 'MODULE_PATHNAME', 'ora_sort_key'
 LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 /*
+ * Those for CHAR, where blanks at the end don't count.  The parser takes
+ * _nlssort_char for NLSSORT, as functions of the same name for these types would
+ * make NLSSORT(12) ambiguous.
+ */
+CREATE FUNCTION sys._nlssort_char(pg_catalog.bpchar) RETURNS sys.raw
+AS 'MODULE_PATHNAME', 'ora_nlssort'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._nlssort_char(pg_catalog.bpchar, pg_catalog.text) RETURNS sys.raw
+AS 'MODULE_PATHNAME', 'ora_nlssort'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE
+SUPPORT sys.ora_nlssort_support;
+
+CREATE FUNCTION sys._ora_sort_key(pg_catalog.bpchar, sort pg_catalog.int4) RETURNS sys.raw
+AS 'MODULE_PATHNAME', 'ora_sort_key'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_key(sys.oracharchar, sort pg_catalog.int4) RETURNS sys.raw
+AS 'MODULE_PATHNAME', 'ora_sort_key'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_key(sys.oracharbyte, sort pg_catalog.int4) RETURNS sys.raw
+AS 'MODULE_PATHNAME', 'ora_sort_key'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+/*
  * Compare strings by these keys, for queries that can't have the key as another
  * column.  The collation of the strings says which sort that is; each of these
  * collations is only a name for it, with its number.
