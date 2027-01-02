@@ -818,6 +818,7 @@ check_new_cluster(void)
 
 	check_new_cluster_is_empty();
 	check_new_cluster_initdb_oids(&new_cluster);
+	check_nls_file();
 
 	check_loadable_libraries();
 

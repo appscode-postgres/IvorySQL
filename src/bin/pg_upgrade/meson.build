@@ -11,6 +11,7 @@ pg_upgrade_sources = files(
   'info.c',
   'multixact_read_v18.c',
   'multixact_rewrite.c',
+  'nls_file.c',
   'number_text.c',
   'option.c',
   'parallel.c',
@@ -89,6 +90,7 @@ tests += {
       't/oracle/002_number_text.pl',
       't/oracle/003_initdb_oids.pl',
       't/oracle/004_old_version.pl',
+      't/oracle/005_nls_file.pl',
     ],
   },
 }
