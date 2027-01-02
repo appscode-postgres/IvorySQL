@@ -468,7 +468,7 @@ check_arguments(FuncExpr *func, CollTypeContext * context)
 		foreach_ptr(Node, arg, args)
 		{
 			if (IsA(arg, FuncExpr) &&
-				((FuncExpr *) arg)->funcid == F_PLISQL_COLL_FROM_ARRAY_INTERNAL)
+				func_expr_proc_oid((FuncExpr *) arg) == F_PLISQL_COLL_FROM_ARRAY_INTERNAL)
 				arg = linitial(((FuncExpr *) arg)->args);
 			if (type_is_array_domain(exprType(arg)))
 				plisql_check_collection_type(node_collection_type(arg, context),

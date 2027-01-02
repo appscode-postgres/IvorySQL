@@ -546,7 +546,7 @@ ora_sort_index_expr_mutator(Node *node, void *context)
 	if (node == NULL)
 		return NULL;
 	if (IsA(node, FuncExpr) &&
-		get_func_namespace(((FuncExpr *) node)->funcid) == PG_SYS_NAMESPACE)
+		get_func_namespace(func_expr_proc_oid((FuncExpr *) node)) == PG_SYS_NAMESPACE)
 	{
 		FuncExpr   *expr = (FuncExpr *) node;
 		char	   *name = get_func_name(expr->funcid);
