@@ -224,9 +224,23 @@ $fresh->start;
 my $fresh_contents = check_database($fresh);
 if (!$integer_is_number)
 {
+	# The columns of views, and of tables made by a query, were integers, too, if
+	# the query had an integer.
+	my $queries = $fresh->safe_psql('src',
+		q{SELECT string_agg(relname, '|') FROM pg_class WHERE relkind IN ('v', 'm') AND oid >= 16384});
+	$queries .= '|converted|rd_ctas';
+
 	# The sources of routines have them, and so other widths of the columns.
 	foreach ($contents, $fresh_contents)
 	{
+		s{^(\s*(?:$queries)\s*\|.*)$}{
+			my $line = $1;
+			$line =~ s/\bpg_catalog\.int[248]\b/number/;
+			$line =~ s/\bNUMBER\s*\|\s*22\s*\|\s*(19|10|5)?\s*\|\s*0?\s*\|/NUMBER | 22 | | |/;
+			$line}gmie;
+		s/::pg_catalog\.int[248] AS/::number AS/g;
+		# \d+ shows the storage, too
+		s/\bpg_catalog\.int[248](\s*\|\s*\|\s*\|\s*\|\s*)plain\b/number$1main/g;
 		$_ = write_out_integers($_);
 		s/ +(?=\+?$)//mg;
 		s/ {2,}/ /g;
