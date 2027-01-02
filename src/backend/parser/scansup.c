@@ -113,7 +113,12 @@ fold_high_characters(char *str, int len, bool upper)
 			outlen = l;
 			memmove(out, in, l);
 		}
-		if (cached)
+
+		/*
+		 * Without a code point, the conversion functions may not be loaded yet.
+		 * The one from Unicode is loaded before the one that we got it from.
+		 */
+		if (cached && c != 0)
 			*cached = (unsigned char) *out;
 		out += outlen;
 		in += l;
