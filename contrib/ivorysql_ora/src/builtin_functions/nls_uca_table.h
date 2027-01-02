@@ -16,6 +16,8 @@
  */
 
 /* Lists of collation elements */
+#define MAX_CHAR_ELEMENTS 18
+
 static const uint32 uca_elements[] = {
 	0x1E80011E, 0x066D019E, 0x1E83011E, 0x1E80011E, 0x066D019E, 0x1E81011E,
 	0x1E82011E, 0x066D019E, 0x1E83011E, 0x1E890108, 0x00000902, 0x1E890108,
@@ -12844,16 +12846,30 @@ static const UcaContraction changes_113[] = {
 
 /* By their numbers */
 static const UcaTable uca_tables[] = {
-	[100 - FIRST_UCA_SORT] = {true, NULL, 0, true, false, false},
-	[101 - FIRST_UCA_SORT] = {true, NULL, 0, true, true, false},
-	[102 - FIRST_UCA_SORT] = {true, NULL, 0, true, true, false},
-	[103 - FIRST_UCA_SORT] = {true, changes_103, lengthof(changes_103), true, false, true},
-	[104 - FIRST_UCA_SORT] = {true, changes_104, lengthof(changes_104), true, false, false},
-	[105 - FIRST_UCA_SORT] = {true, NULL, 0, true, false, false},
-	[110 - FIRST_UCA_SORT] = {true, NULL, 0, false, false, false},
-	[111 - FIRST_UCA_SORT] = {true, NULL, 0, false, true, false},
-	[112 - FIRST_UCA_SORT] = {true, changes_103, lengthof(changes_103), false, false, true},
-	[113 - FIRST_UCA_SORT] = {true, changes_113, lengthof(changes_113), false, false, false},
-	[114 - FIRST_UCA_SORT] = {true, changes_104, lengthof(changes_104), false, false, false},
-	[115 - FIRST_UCA_SORT] = {true, NULL, 0, false, false, false},
+	[100 - FIRST_UCA_SORT] = {true, NULL, 0, true, false, false, false, HAN_UNICODE},
+	[101 - FIRST_UCA_SORT] = {true, NULL, 0, true, true, false, false, HAN_UNICODE},
+	[102 - FIRST_UCA_SORT] = {true, NULL, 0, true, true, false, false, HAN_UNICODE},
+	[103 - FIRST_UCA_SORT] = {true, changes_103, lengthof(changes_103), true, false, true, false, HAN_UNICODE},
+	[104 - FIRST_UCA_SORT] = {true, changes_104, lengthof(changes_104), true, false, false, false, HAN_UNICODE},
+	[105 - FIRST_UCA_SORT] = {true, NULL, 0, true, false, false, false, HAN_UNICODE},
+	[120 - FIRST_UCA_SORT] = {true, NULL, 0, true, false, false, true, HAN_JAPANESE},
+	[121 - FIRST_UCA_SORT] = {true, NULL, 0, true, false, false, false, HAN_KOREAN},
+	[122 - FIRST_UCA_SORT] = {true, NULL, 0, true, false, false, false, HAN_PINYIN},
+	[123 - FIRST_UCA_SORT] = {true, NULL, 0, true, false, false, false, HAN_RADICAL},
+	[124 - FIRST_UCA_SORT] = {true, NULL, 0, true, false, false, false, HAN_STROKE},
+	[125 - FIRST_UCA_SORT] = {true, NULL, 0, true, false, false, false, HAN_RADICAL},
+	[126 - FIRST_UCA_SORT] = {true, NULL, 0, true, false, false, false, HAN_STROKE},
+	[110 - FIRST_UCA_SORT] = {true, NULL, 0, false, false, false, false, HAN_UNICODE},
+	[111 - FIRST_UCA_SORT] = {true, NULL, 0, false, true, false, false, HAN_UNICODE},
+	[112 - FIRST_UCA_SORT] = {true, changes_103, lengthof(changes_103), false, false, true, false, HAN_UNICODE},
+	[113 - FIRST_UCA_SORT] = {true, changes_113, lengthof(changes_113), false, false, false, false, HAN_UNICODE},
+	[114 - FIRST_UCA_SORT] = {true, changes_104, lengthof(changes_104), false, false, false, false, HAN_UNICODE},
+	[115 - FIRST_UCA_SORT] = {true, NULL, 0, false, false, false, false, HAN_UNICODE},
+	[130 - FIRST_UCA_SORT] = {true, NULL, 0, false, false, false, true, HAN_JAPANESE},
+	[131 - FIRST_UCA_SORT] = {true, NULL, 0, false, false, false, false, HAN_KOREAN},
+	[132 - FIRST_UCA_SORT] = {true, NULL, 0, false, false, false, false, HAN_PINYIN},
+	[133 - FIRST_UCA_SORT] = {true, NULL, 0, false, false, false, false, HAN_RADICAL},
+	[134 - FIRST_UCA_SORT] = {true, NULL, 0, false, false, false, false, HAN_STROKE},
+	[135 - FIRST_UCA_SORT] = {true, NULL, 0, false, false, false, false, HAN_STROKE},
+	[136 - FIRST_UCA_SORT] = {true, NULL, 0, false, false, false, false, HAN_RADICAL},
 };

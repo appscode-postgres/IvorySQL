@@ -27,10 +27,11 @@
 #include "nls_sort.h"
 
 /*
- * The characters that a sort orders here: those of the alphabets, and the wide
- * forms of ASCII.  Others, such as ideographs, are ordered by their codes.
+ * The characters that a sort orders here: those of the alphabets, Hiragana
+ * and Katakana, and the wide forms of ASCII.  Others, such as ideographs, are
+ * ordered by their codes.
  */
-#define LAST_ALPHABETIC		0x2FFF
+#define LAST_ALPHABETIC		0x33FF
 #define FIRST_WIDE			0xFF00
 #define LAST_WIDE			0xFFEF
 

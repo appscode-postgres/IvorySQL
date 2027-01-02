@@ -25,13 +25,18 @@
 #include "postgres.h"
 
 #include "access/htup_details.h"
+#include "access/table.h"
 #include "access/transam.h"
+#include "access/xact.h"
+#include "catalog/indexing.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_aggregate.h"
 #include "catalog/pg_collation.h"
+#include "catalog/pg_index.h"
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_type.h"
 #include "mb/pg_wchar.h"
+#include "miscadmin.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
 #include "nodes/supportnodes.h"
@@ -47,6 +52,7 @@
 #include "utils/lsyscache.h"
 #include "utils/ora_errnum.h"
 #include "utils/ora_nls.h"
+#include "utils/rel.h"
 #include "utils/syscache.h"
 
 #define SORT(name, number) \
@@ -125,6 +131,13 @@ static const struct
 	SORT("DANISH_M", 103),
 	SORT("SPANISH_M", 104),
 	SORT("THAI_M", 105),
+	SORT("JAPANESE_M", 120),
+	SORT("KOREAN_M", 121),
+	SORT("SCHINESE_PINYIN_M", 122),
+	SORT("SCHINESE_RADICAL_M", 123),
+	SORT("SCHINESE_STROKE_M", 124),
+	SORT("TCHINESE_RADICAL_M", 125),
+	SORT("TCHINESE_STROKE_M", 126),
 	/* its accents count from the end, too */
 	SORT("CANADIAN FRENCH", 102),
 	SORT("UCA1210_DUCET", 110),
@@ -147,6 +160,41 @@ static const struct
 	SORT("UCA0620_SPANISH", 113),
 	SORT("UCA0620_TSPANISH", 114),
 	SORT("UCA0620_THAI", 115),
+	SORT("UCA1210_JAPANESE", 130),
+	SORT("UCA1210_KOREAN", 131),
+	SORT("UCA1210_SCHINESE", 132),
+	SORT("UCA1210_SCHINESE1", 133),
+	SORT("UCA1210_SCHINESE2", 134),
+	SORT("UCA1210_TCHINESE", 135),
+	SORT("UCA1210_TCHINESE1", 136),
+	SORT("UCA0700_JAPANESE", 130),
+	SORT("UCA0700_KOREAN", 131),
+	SORT("UCA0700_SCHINESE", 132),
+	SORT("UCA0700_SCHINESE1", 133),
+	SORT("UCA0700_SCHINESE2", 134),
+	SORT("UCA0700_TCHINESE", 135),
+	SORT("UCA0700_TCHINESE1", 136),
+	SORT("UCA0620_JAPANESE", 130),
+	SORT("UCA0620_KOREAN", 131),
+	SORT("UCA0620_SCHINESE", 132),
+	SORT("UCA0620_SCHINESE1", 133),
+	SORT("UCA0620_SCHINESE2", 134),
+	SORT("UCA0620_TCHINESE", 135),
+	SORT("UCA0620_TCHINESE1", 136),
+};
+
+/*
+ * Sorts whose table has changed, with their former number.  The key functions
+ * don't know that number any more.  An index that has it gets the new number
+ * when it is built again, see ora_renew_index_sorts().  The number 99 was never in
+ * use and is only here for the tests.
+ */
+static const struct
+{
+	int			former;
+	int			number;
+}			renewed_sorts[] = {
+	{99, 100},
 };
 
 /*
@@ -158,7 +206,7 @@ static const struct
 static const char *
 find_uca_sort(const char *name, OraSort *sort)
 {
-	static const char pattern[] = "_S?_V?_B?_NY_EN_F?_HN_DN_MN";
+	static const char pattern[] = "_S?_V?_B?_NY_EN_F?_H?_DN_MN";
 	char	   *upper = pstrdup(name);
 	char	   *options;
 	OraSort		found = ORA_SORT_BINARY;
@@ -182,7 +230,8 @@ find_uca_sort(const char *name, OraSort *sort)
 	}
 	if (found == ORA_SORT_BINARY || found != ORA_SORT_NUMBER(found) ||
 		options[8] != (found == 111 ? 'Y' : 'N') ||
-		options[17] != (found == 112 ? 'U' : 'N'))
+		options[17] != (found == 112 ? 'U' : 'N') ||
+		options[20] != (found == 130 ? 'Y' : 'N'))
 		return NULL;
 
 	switch (options[2])
@@ -384,6 +433,108 @@ ora_is_sort_key_function(Oid funcid)
 		get_func_namespace(funcid) == get_namespace_oid("sys", true);
 }
 
+/* If the table of a sort has changed, return the present number, otherwise -1 */
+OraSort
+ora_renewed_sort(OraSort sort)
+{
+	for (int i = 0; i < lengthof(renewed_sorts); i++)
+	{
+		if (ORA_SORT_NUMBER(sort) == renewed_sorts[i].former)
+			return (sort & ~0x0FFF) | renewed_sorts[i].number;
+	}
+	return -1;
+}
+
+static Node *
+renew_sorts_mutator(Node *node, void *context)
+{
+	if (node == NULL)
+		return NULL;
+	if (IsA(node, FuncExpr) &&
+		ora_is_sort_key_function(((FuncExpr *) node)->funcid) &&
+		list_length(((FuncExpr *) node)->args) == 2)
+	{
+		Const	   *sort = lsecond(((FuncExpr *) node)->args);
+
+		if (IsA(sort, Const) && !sort->constisnull &&
+			ora_renewed_sort(DatumGetInt32(sort->constvalue)) >= 0)
+		{
+			FuncExpr   *expr = copyObject((FuncExpr *) node);
+
+			sort = lsecond(expr->args);
+			sort->constvalue = Int32GetDatum(ora_renewed_sort(DatumGetInt32(sort->constvalue)));
+			linitial(expr->args) = renew_sorts_mutator(linitial(expr->args), context);
+			*(bool *) context = true;
+			return (Node *) expr;
+		}
+	}
+	return expression_tree_mutator(node, renew_sorts_mutator, context);
+}
+
+/*
+ * Replace former numbers of sorts by the present ones in the expressions of an
+ * index that is made or built again.  Returns the same node, if it has none.
+ */
+Node *
+ora_renew_sorts(Node *node)
+{
+	bool		changed = false;
+	Node	   *result = renew_sorts_mutator(node, &changed);
+
+	return changed ? result : node;
+}
+
+/*
+ * The same for the definition of an index in the catalog.  The caller has a lock
+ * on it that keeps others from changing it, and builds the index again.
+ */
+void
+ora_renew_index_sorts(Oid indexid)
+{
+	static const int columns[] = {Anum_pg_index_indexprs, Anum_pg_index_indpred};
+	HeapTuple	tuple;
+	Datum		values[Natts_pg_index] = {0};
+	bool		nulls[Natts_pg_index] = {0};
+	bool		replaces[Natts_pg_index] = {0};
+	bool		changed = false;
+
+	/* Nothing to do for the catalogs */
+	if (indexid < FirstNormalObjectId)
+		return;
+	tuple = SearchSysCacheCopy1(INDEXRELID, ObjectIdGetDatum(indexid));
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for index %u", indexid);
+	for (int i = 0; i < lengthof(columns); i++)
+	{
+		bool		isnull;
+		Datum		datum = SysCacheGetAttr(INDEXRELID, tuple, columns[i], &isnull);
+		Node	   *node;
+		Node	   *renewed;
+
+		if (isnull)
+			continue;
+		node = stringToNode(TextDatumGetCString(datum));
+		renewed = ora_renew_sorts(node);
+		if (renewed == node)
+			continue;
+		values[columns[i] - 1] = CStringGetTextDatum(nodeToString(renewed));
+		replaces[columns[i] - 1] = true;
+		changed = true;
+	}
+	if (changed)
+	{
+		Relation	pg_index = table_open(IndexRelationId, RowExclusiveLock);
+		HeapTuple	renewed = heap_modify_tuple(tuple, RelationGetDescr(pg_index),
+												values, nulls, replaces);
+
+		CatalogTupleUpdate(pg_index, &renewed->t_self, renewed);
+		heap_freetuple(renewed);
+		table_close(pg_index, RowExclusiveLock);
+		CommandCounterIncrement();
+	}
+	heap_freetuple(tuple);
+}
+
 /*
  * In the definition of an index, replace NLSSORT with the name of a sort by the
  * function with its number.  If the sort gets another table, and so another
@@ -425,7 +576,10 @@ ora_sort_index_expr_mutator(Node *node, void *context)
 Node *
 ora_sort_index_expr(Node *node)
 {
-	return ora_sort_index_expr_mutator(node, NULL);
+	node = ora_sort_index_expr_mutator(node, NULL);
+
+	/* pg_upgrade keeps the files of an index, which have the former keys */
+	return IsBinaryUpgrade ? node : ora_renew_sorts(node);
 }
 
 /*

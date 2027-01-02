@@ -1,6 +1,7 @@
 /ivorysql_ora--1.0.sql
 /ivorysql_ora--1.0--1.1.sql
 /ivorysql_ora--1.1--1.2.sql
+/src/builtin_functions/nls_han_table.h
 
 # Generated subdirectories
 /log/

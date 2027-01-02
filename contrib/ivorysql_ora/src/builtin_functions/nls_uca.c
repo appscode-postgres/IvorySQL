@@ -37,6 +37,26 @@
 #define MAX_LETTER_CHARS 3
 #define FIRST_UCA_SORT ORA_SORT_FIRST_UCA
 
+/*
+ * The orders of ideographs, which the files nls_han_*.txt have.  Those of a file
+ * have the primary weights from HAN_FIRST_PRIMARY on, and the others follow them
+ * by their radicals.  Nothing else in the table has these weights.
+ */
+typedef enum HanOrder
+{
+	HAN_UNICODE,				/* that of their codes */
+	HAN_RADICAL,
+	HAN_STROKE,
+	HAN_PINYIN,
+	HAN_JAPANESE,
+	HAN_KOREAN,
+} HanOrder;
+
+#define HAN_FIRST_CHAR		0x3400
+#define HAN_FIRST_PRIMARY	0xFB10
+#define HAN_OTHER_PRIMARY	0xFB18
+#define HAN_LAST_PRIMARY	0xFB1F
+
 /* Keys have the length that they have in Oracle at most */
 #define MAX_KEY_LENGTH 2000
 
@@ -72,6 +92,8 @@ typedef struct UcaTable
 								 * one with it */
 	bool		backward;		/* accents count from the end */
 	bool		upper_first;
+	bool		kana;			/* the rules for Hiragana and Katakana? */
+	HanOrder	han;
 } UcaTable;
 
 /*
@@ -87,6 +109,23 @@ typedef struct UcaTable
 	((uint32) (primary) << 16 | (secondary) << 8 | (tertiary))
 
 #include "nls_uca_table.h"
+#include "nls_han_table.h"
+
+#define HAN(name) \
+	{han_##name##_pages, han_##name##_index, lengthof(han_##name##_index)}
+
+static const struct
+{
+	const uint8 (*pages)[256][3];
+	const uint16 *index;		/* number of the page from 1 on, or 0 */
+	int			nindex;
+}			han_orders[] = {
+	[HAN_RADICAL] = HAN(radical),
+	[HAN_STROKE] = HAN(stroke),
+	[HAN_PINYIN] = HAN(pinyin),
+	[HAN_JAPANESE] = HAN(japanese),
+	[HAN_KOREAN] = HAN(korean),
+};
 
 /* The weights of a character that isn't in the table: 0020 and 0002 */
 #define COMMON_SECONDARY 1
@@ -96,6 +135,18 @@ typedef struct UcaTable
 #define FIRST_UPPER_TERTIARY 8
 #define LAST_UPPER_TERTIARY 0x0C
 
+/* Those of Hiragana and Katakana in Japanese sorts */
+#define KANA_LENGTH_MARK	0x0C
+#define KANA_SMALL			0x0D
+#define KANA_ITERATION_MARK 0x0E
+#define KANA_LARGE			0x0F
+
+/* What decides after that.  Other characters have none of these. */
+#define KANA_NONE			0
+#define KANA_HIRAGANA		1
+#define KANA_KATAKANA		2
+#define KANA_NARROW			3
+
 typedef struct KeyBuilder
 {
 	bool		whole;			/* no limit? */
@@ -104,10 +155,12 @@ typedef struct KeyBuilder
 	uint8	   *secondary;
 	uint8	   *tertiary;
 	uint8	   *rest;
+	uint8	   *kana;			/* NULL if the sort has no rules for it */
 	int			nprimary;
 	int			nsecondary;
 	int			ntertiary;
 	int			nrest;
+	int			nkana;
 	int			skipped;		/* elements since the last one in "rest" */
 	bool		after_variable;
 } KeyBuilder;
@@ -241,12 +294,173 @@ character_elements(char32_t c, uint32 *space, int *nelements)
 	return space;
 }
 
+/* The place of an ideograph in an order, from 1 on, or 0 if it isn't there */
+static int
+han_place(HanOrder order, char32_t c)
+{
+	const uint8 *place;
+	char32_t	page = (c - HAN_FIRST_CHAR) >> 8;
+
+	if (c < HAN_FIRST_CHAR || page >= han_orders[order].nindex ||
+		han_orders[order].index[page] == 0)
+		return 0;
+	place = han_orders[order].pages[han_orders[order].index[page] - 1][c & 0xFF];
+	return place[0] << 16 | place[1] << 8 | place[2];
+}
+
+/*
+ * Replace the weights of ideographs, which the table has by their codes, by those
+ * of an order.  They can also be a part of another character, such as a radical or
+ * an ideograph in a circle.
+ */
+static void
+order_ideographs(uint32 *elements, int nelements, HanOrder order)
+{
+	for (int i = 0; i < nelements - 1; i++)
+	{
+		int			primary = PRIMARY(elements[i]);
+		char32_t	c;
+		int			place;
+		int			first = HAN_FIRST_PRIMARY;
+
+		/* Two weights, of which the first has the upper bits of the code */
+		if (primary < 0xFB40 || primary >= 0xFC00)
+			continue;
+		c = (primary & 0x3F) << 15 | (PRIMARY(elements[i + 1]) & 0x7FFF);
+		place = han_place(order, c);
+		if (place == 0)
+		{
+			first = HAN_OTHER_PRIMARY;
+			place = han_place(HAN_RADICAL, c);
+		}
+		if (place > 0)
+		{
+			Assert(first + (place >> 15) <= HAN_LAST_PRIMARY);
+			elements[i] = (uint32) (first + (place >> 15)) << 16 | (elements[i] & 0xFFFF);
+			elements[i + 1] = (uint32) ((place & 0x7FFF) | 0x8000) << 16 |
+				(elements[i + 1] & 0xFFFF);
+		}
+		i++;
+	}
+}
+
+/*
+ * Hiragana and Katakana: returns what kind of it a character is, and its vowel,
+ * or 'N' if it has none.  This is for letters in normalization form D.
+ */
+static int
+kana_kind(char32_t c, char *vowel)
+{
+	/* from U+3041 and U+30A1 on, by rows such as KA, GA, KI, GI */
+	static const char wide[] = "AAIIUUEEOO" "AAIIUUEEOO" "AAIIUUEEOO"
+		"AAIIUUUEEOO" "AIUEO" "AAAIIIUUUEEEOOO" "AIUEO" "AAUUOO" "AIUEO"
+		"AAIEONUAE";
+
+	/* from U+31F0 on: KU, SI, SU, TO, NU, HA to HO, MU, RA to RO */
+	static const char small[] = "UIUOUAIUEOUAIUEO";
+
+	/* from U+FF66 on: WO, small letters, the length mark, A to N */
+	static const char narrow[] = "OAIUEOAUOUN" "AIUEO" "AIUEO" "AIUEO" "AIUEO"
+		"AIUEO" "AIUEO" "AIUEO" "AUO" "AIUEO" "AN";
+
+	StaticAssertDecl(lengthof(wide) == 0x3097 - 0x3041 + 1, "wrong number of letters");
+	StaticAssertDecl(lengthof(small) == 0x3200 - 0x31F0 + 1, "wrong number of letters");
+	StaticAssertDecl(lengthof(narrow) == 0xFF9E - 0xFF66 + 1, "wrong number of letters");
+
+	if (c >= 0x3041 && c <= 0x3096)
+	{
+		*vowel = wide[c - 0x3041];
+		return KANA_HIRAGANA;
+	}
+	if (c >= 0x30A1 && c <= 0x30F6)
+	{
+		*vowel = wide[c - 0x30A1];
+		return KANA_KATAKANA;
+	}
+	if (c >= 0x31F0 && c <= 0x31FF)
+	{
+		*vowel = small[c - 0x31F0];
+		return KANA_KATAKANA;
+	}
+	if (c >= 0xFF66 && c <= 0xFF9D && c != 0xFF70)
+	{
+		*vowel = narrow[c - 0xFF66];
+		return KANA_NARROW;
+	}
+	return KANA_NONE;
+}
+
+/*
+ * The rules for Hiragana and Katakana, see nls_uca_rules.txt.  "before" is the
+ * letter before this character, or 0, and gets the one before the next character.
+ * Returns what kind it is, if this changes the elements, which are in "space" then.
+ */
+static int
+japanese_elements(char32_t c, char32_t *before, const uint32 **elements,
+				  uint32 *space, int *nelements)
+{
+	char32_t	last = *before;
+	char		vowel;
+	char		last_vowel = 'N';
+	int			last_kind = kana_kind(last, &last_vowel);
+	int			kind = kana_kind(c, &vowel);
+	char32_t	like = 0;
+	int			tertiary = 0;
+
+	/* Marks of voiced letters stay out of account for the one after them */
+	if (c == 0x3099 || c == 0x309A)
+		return KANA_NONE;
+	if (c == 0xFF9E || c == 0xFF9F)
+	{
+		*elements = character_elements(c == 0xFF9E ? 0x3099 : 0x309A, space, nelements);
+		return KANA_NARROW;
+	}
+
+	*before = kind != KANA_NONE ? c : 0;
+	if (kind != KANA_NONE)
+	{
+		switch (TERTIARY((*elements)[0]))
+		{
+			case 0x0D:			/* small, small Katakana, and the same narrow */
+			case 0x0F:
+			case 0x10:
+				tertiary = KANA_SMALL;
+				break;
+			default:
+				tertiary = KANA_LARGE;
+				break;
+		}
+		like = c;
+	}
+	else if ((c == 0x30FC || c == 0xFF70) && last_vowel != 'N')
+	{
+		kind = c == 0x30FC ? KANA_KATAKANA : KANA_NARROW;
+		tertiary = KANA_LENGTH_MARK;
+		like = last_vowel == 'A' ? 0x3042 : last_vowel == 'I' ? 0x3044 :
+			last_vowel == 'U' ? 0x3046 : last_vowel == 'E' ? 0x3048 : 0x304A;
+	}
+	else if ((c == 0x309D && last_kind == KANA_HIRAGANA) ||
+			 (c == 0x30FD && last_kind >= KANA_KATAKANA))
+	{
+		kind = c == 0x309D ? KANA_HIRAGANA : KANA_KATAKANA;
+		tertiary = KANA_ITERATION_MARK;
+		like = last;
+	}
+	else
+		return KANA_NONE;
+
+	*elements = character_elements(like, space, nelements);
+	Assert(*elements == space && *nelements == 1);
+	space[0] = (space[0] & ~(uint32) 0x3F) | tertiary;
+	return kind;
+}
+
 /*
  * Add elements to the parts of the key.  Returns false, and changes nothing, if
  * it would become too long.
  */
 static bool
-add_elements(KeyBuilder *key, const uint32 *elements, int nelements,
+add_elements(KeyBuilder *key, const uint32 *elements, int nelements, int kana,
 			 const UcaTable *table, OraSort sort)
 {
 	int			variable = ORA_SORT_VARIABLE(sort);
@@ -266,13 +480,16 @@ add_elements(KeyBuilder *key, const uint32 *elements, int nelements,
 			key->secondary = repalloc(key->secondary, key->allocated);
 			key->tertiary = repalloc(key->tertiary, key->allocated);
 			key->rest = repalloc(key->rest, key->allocated);
+			if (key->kana != NULL)
+				key->kana = repalloc(key->kana, key->allocated);
 		}
 	}
-	/* three separators, and the largest "rest" */
-	else if (key->nprimary + key->nsecondary + key->ntertiary + key->nrest +
+	/* four separators, and the largest "rest" */
+	else if (key->nprimary + key->nsecondary + key->ntertiary + key->nrest + key->nkana +
 		nelements * 8 + 8 > MAX_KEY_LENGTH)
 	{
-		int			size = key->nprimary + key->nsecondary + key->ntertiary + key->nrest + 8;
+		int			size = key->nprimary + key->nsecondary + key->ntertiary + key->nrest +
+			key->nkana + 8 + (kana != KANA_NONE);
 
 		for (int i = 0; i < nelements; i++)
 			size += (PRIMARY(elements[i]) != 0 ? 2 : 0) +
@@ -282,6 +499,8 @@ add_elements(KeyBuilder *key, const uint32 *elements, int nelements,
 			return false;
 	}
 
+	if (kana != KANA_NONE)
+		key->kana[key->nkana++] = kana;
 	for (int i = 0; i < nelements; i++)
 	{
 		uint32		element = elements[i];
@@ -463,6 +682,7 @@ ora_uca_sort_key(const char *str, int len, OraSort sort, bool whole)
 	KeyBuilder *key = palloc(sizeof(KeyBuilder));
 	CharReader	reader;
 	int			strength = ORA_SORT_STRENGTH(sort);
+	char32_t	before = 0;		/* the letter of Japanese before this one */
 	bytea	   *result;
 	uint8	   *dest;
 	int			size;
@@ -481,7 +701,8 @@ ora_uca_sort_key(const char *str, int len, OraSort sort, bool whole)
 	key->secondary = palloc(key->allocated);
 	key->tertiary = palloc(key->allocated);
 	key->rest = palloc(key->allocated);
-	key->nprimary = key->nsecondary = key->ntertiary = key->nrest = 0;
+	key->kana = table->kana ? palloc(key->allocated) : NULL;
+	key->nprimary = key->nsecondary = key->ntertiary = key->nrest = key->nkana = 0;
 	key->skipped = 0;
 	key->after_variable = false;
 
@@ -490,8 +711,9 @@ ora_uca_sort_key(const char *str, int len, OraSort sort, bool whole)
 		char32_t	letter[MAX_LETTER_CHARS] = {0};
 		const UcaContraction *found = NULL;
 		const uint32 *elements;
-		uint32		space[2];
+		uint32		space[MAX_CHAR_ELEMENTS];
 		int			nelements;
+		int			kana = KANA_NONE;
 		int			n = 1;
 		char32_t   *chars;
 		int			nchars;
@@ -583,7 +805,21 @@ ora_uca_sort_key(const char *str, int len, OraSort sort, bool whole)
 		}
 		else
 			elements = character_elements(chars[i], space, &nelements);
-		if (!add_elements(key, elements, nelements, table, sort))
+
+		if (table->kana)
+		{
+			if (found != NULL)
+				before = 0;
+			else
+				kana = japanese_elements(chars[i], &before, &elements, space, &nelements);
+		}
+		if (table->han != HAN_UNICODE && nelements > 1)
+		{
+			if (elements != space)
+				elements = memcpy(space, elements, nelements * sizeof(uint32));
+			order_ideographs(space, nelements, table->han);
+		}
+		if (!add_elements(key, elements, nelements, kana, table, sort))
 			break;
 		i += n;
 	}
@@ -591,7 +827,8 @@ ora_uca_sort_key(const char *str, int len, OraSort sort, bool whole)
 	pfree(reader.classes);
 	pfree(reader.same);
 
-	size = key->nprimary + 2 + key->nsecondary + 1 + key->ntertiary + 1 + key->nrest + 2;
+	size = key->nprimary + 2 + key->nsecondary + 1 + key->ntertiary + 1 + key->nrest + 2 +
+		key->nkana + 1;
 	result = palloc(VARHDRSZ + size);
 	dest = (uint8 *) VARDATA(result);
 	memcpy(dest, key->primary, key->nprimary);
@@ -617,6 +854,12 @@ ora_uca_sort_key(const char *str, int len, OraSort sort, bool whole)
 		memcpy(dest, key->tertiary, key->ntertiary);
 		dest += key->ntertiary;
 	}
+	if (strength > 3 && table->kana)
+	{
+		*dest++ = 0;
+		memcpy(dest, key->kana, key->nkana);
+		dest += key->nkana;
+	}
 	if (strength > 3 && ORA_SORT_VARIABLE(sort) == ORA_SORT_SHIFTED)
 	{
 		*dest++ = 0;
@@ -634,6 +877,8 @@ ora_uca_sort_key(const char *str, int len, OraSort sort, bool whole)
 	pfree(key->secondary);
 	pfree(key->tertiary);
 	pfree(key->rest);
+	if (key->kana != NULL)
+		pfree(key->kana);
 	pfree(key);
 	return result;
 }

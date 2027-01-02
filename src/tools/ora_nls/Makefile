@@ -2,8 +2,9 @@
 #
 # Makefile for src/tools/ora_nls
 #
-# "make update-ora-nls" makes src/backend/utils/adt/ora_nls_data.c again.  See
-# the README.  The build of the server doesn't need this.
+# "make update-ora-nls" makes src/backend/utils/adt/ora_nls_data.c again, and
+# "make update-nls-han" the orders of ideographs in contrib/ivorysql_ora.  See the
+# README.  The build of the server doesn't need this.
 #
 # src/tools/ora_nls/Makefile
 #
@@ -51,7 +52,30 @@ cldr/stamp-$(CLDR_VERSION): $(CLDR_ARCHIVES)
 $(CLDR_ARCHIVES): cldr-%-$(CLDR_VERSION).tgz:
 	$(DOWNLOAD) $(CLDR_URL)/cldr-$*/-/$@
 
-clean distclean:
-	rm -rf cldr $(CLDR_ARCHIVES)
+# The collations of the CLDR, which aren't in these packages
+HAN_VERSION = 49.1
+HAN_URL = https://raw.githubusercontent.com/unicode-org/cldr/release-49-1/common
+HAN_FILES = FractionalUCA.txt ja.xml ko.xml zh.xml
 
-.PHONY: all update-ora-nls clean distclean
+# SHA-256
+HAN_SUM_FractionalUCA.txt = 90549e48dc1dfdfcbb3b79dbf79c257c23eef87c9896b6c2119ba713cd849f4f
+HAN_SUM_ja.xml = a43b2ca5956e2ce84b20d943af9b5ce07563ec8a3beb4176b2b3d386fa11ab04
+HAN_SUM_ko.xml = d4c35933a28bd6712138e92528f4c6fe0e2d150b296dcaaa0fdde10c7ba8ca34
+HAN_SUM_zh.xml = d5c6ed9528932cac2c81dbe1354422c9b9dce69c0b68cf26b85c2fccf8bae0de
+
+update-nls-han: generate-nls_han_files.pl $(HAN_FILES:%=han/$(HAN_VERSION)/%)
+	$(foreach f,$(HAN_FILES),$(PERL) -MDigest::SHA -e 'my $$sum = Digest::SHA->new(256)->addfile($$ARGV[0], "b")->hexdigest; die "$$ARGV[0] has the wrong SHA-256 sum $$sum\n" if $$sum ne $$ARGV[1];' han/$(HAN_VERSION)/$(f) "$(HAN_SUM_$(f))" &&) true
+	$(PERL) $< --version $(HAN_VERSION) --cldr han/$(HAN_VERSION) --output $(top_srcdir)/contrib/ivorysql_ora/src/builtin_functions
+
+han/$(HAN_VERSION)/%.txt:
+	@$(MKDIR_P) $(@D)
+	$(DOWNLOAD) $(HAN_URL)/uca/$(@F)
+
+han/$(HAN_VERSION)/%.xml:
+	@$(MKDIR_P) $(@D)
+	$(DOWNLOAD) $(HAN_URL)/collation/$(@F)
+
+clean distclean:
+	rm -rf cldr han $(CLDR_ARCHIVES)
+
+.PHONY: all update-ora-nls update-nls-han clean distclean
