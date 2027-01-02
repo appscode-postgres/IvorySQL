@@ -135,8 +135,8 @@ make_binary_key(text *arg, OraSort sort)
 		while (*str)
 		{
 			/*
-			 * In parts, as unicode_normalize() is slow with many marks.  Marks
-			 * that it may put in another order stay together.
+			 * In parts, as unicode_normalize() is slow with many marks.
+			 * Marks that it may put in another order stay together.
 			 */
 			char32_t	part[65];
 			char32_t   *decomposed;

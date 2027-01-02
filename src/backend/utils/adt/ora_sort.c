@@ -1305,8 +1305,8 @@ ora_sort_query(Query *query, OraSort sort, bool fixed)
 	}
 
 	/*
-	 * FOR UPDATE must lock the rows in the order of the result, and only those
-	 * that LIMIT leaves.  WHERE CURRENT OF relies on that, too.
+	 * FOR UPDATE must lock the rows in the order of the result, and only
+	 * those that LIMIT leaves.  WHERE CURRENT OF relies on that, too.
 	 */
 	if (outside && query->rowMarks != NIL)
 	{

@@ -429,6 +429,7 @@ CatalogIndexState
 ChangeContext
 ChangeVarNodes_context
 ChannelName
+CharReader
 CheckPoint
 CheckPointStmt
 CheckpointStatsData
@@ -1221,6 +1222,7 @@ HStore
 HTAB
 HTSV_Result
 HV
+HanOrder
 Hash
 HashAggBatch
 HashAggSpill
@@ -1392,6 +1394,7 @@ IsForeignPathAsyncCapable_function
 IsForeignRelUpdatable_function
 IsForeignScanParallelSafe_function
 IsoConnInfo
+IsoDatetimeIO
 IspellDict
 ItemArray
 ItemId
@@ -1532,8 +1535,11 @@ KAXCompressReason
 KeyAction
 KeyActions
 KeyArray
+KeyBuilder
 KeySuffix
 KeyWord
+KnownChar
+KnownLetter
 LARGE_INTEGER
 LDAP
 LDAPMessage
@@ -1617,6 +1623,9 @@ LargeObjectDesc
 Latch
 LauncherLastStartTimesEntry
 LerpFunc
+Letter
+LetterKey
+Letters
 LexDescr
 LexemeEntry
 LexemeHashKey
@@ -1624,6 +1633,7 @@ LexemeInfo
 LexemeKey
 LexizeData
 LibraryInfo
+LikePattern
 Limit
 LimitOption
 LimitPath
@@ -1918,7 +1928,17 @@ OprProofCacheEntry
 OprProofCacheKey
 OrArgIndexMatch
 OraAlterPartitionStmt
+OraCalendar
+OraCalendarDate
+OraCalendarInfo
+OraComp
+OraCompareContext
 OraDDLEvent
+OraLanguage
+OraLanguageField
+OraNls
+OraNlsAlias
+OraNlsNames
 OraPartition
 OraPartitionAction
 OraPartitionBoundKind
@@ -1926,7 +1946,10 @@ OraPartitionContext
 OraPartitionDef
 OraPartitionDefs
 OraPartitionRef
+OraSort
 OraSystemEvent
+OraTerritory
+OraTerritoryField
 OraTrigAction
 OraTrigStmt
 OuterJoinClauseInfo
@@ -2596,6 +2619,8 @@ RecursiveUnionState
 RefetchForeignRow_function
 RefreshMatViewStmt
 RegProcedure
+RegexpChar
+RegexpTable
 Regis
 RegisNode
 RegisteredBgWorker
@@ -2974,11 +2999,14 @@ SortCoordinate
 SortCoordinateData
 SortGroupClause
 SortItem
+SortKeys
+SortLetter
 SortPath
 SortShimExtra
 SortState
 SortSupport
 SortSupportData
+SortTable
 SortTuple
 SortTupleComparator
 SortedPoint
@@ -3353,6 +3381,9 @@ UnlistenStmt
 UnresolvedTup
 UnresolvedTupData
 IvyUpdateContext
+UcaContraction
+UcaRange
+UcaTable
 UpdateStmt
 UpgradeTask
 UpgradeTaskProcessCB
@@ -4023,6 +4054,7 @@ oidvector
 on_dsm_detach_callback
 on_exit_nicely_callback
 openssl_tls_init_hook_typ
+ora_regex_letters_hook_type
 ossl_EVP_cipher_func
 other
 output_type
