@@ -1166,6 +1166,7 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 		bool found_begin = false;
 		bool found_foreign_begin = false;
 		int subproc_define_level = 0;
+		int declared_cases = 0; /* open CASE expressions of declarations */
 
 		/*
 		 * Stored routine bodies start after IS or AS.  Skip whitespace
@@ -1224,8 +1225,14 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 			{
 				if (cur_token == CASE)
 				{
-					blocklevel++;
+					/* Its END doesn't end a subprogram */
+					if (blocklevel == 0)
+						declared_cases++;
+					else
+						blocklevel++;
 				}
+				else if (cur_token == END_P && declared_cases > 0)
+					declared_cases--;
 				else if (cur_token == END_P)
 				{
 					if (blocklevel > 0)
@@ -1293,6 +1300,7 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 		int blocklevel = yyextra->body_level;
 		bool found_end = false;
 		int sub_proc_level = 0;
+		int declared_cases = 0; /* as above */
 
 		while (cur_token != 0)
 		{
@@ -1328,8 +1336,13 @@ ora_filtered_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, ora_core_yyscan_t yyscanner)
 
 			if (cur_token == CASE)
 			{
-				blocklevel++;
+				if (blocklevel == 0)
+					declared_cases++;
+				else
+					blocklevel++;
 			}
+			else if (cur_token == END_P && declared_cases > 0)
+				declared_cases--;
 			else if (cur_token == END_P)
 			{
 				if (blocklevel > 0)
