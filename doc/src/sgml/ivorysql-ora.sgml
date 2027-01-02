@@ -373,10 +373,10 @@ ALTER SESSION SET <replaceable>name</replaceable> = <replaceable>value</replacea
       precision of 0, it writes nothing, and neither does the <literal>X</literal>
       before it.  Only microseconds are stored, so the digits after the sixth are
       always 0.  <literal>TZR</literal> reads an offset such as
-      <literal>+02:00</literal> or the name of a region, but it always writes the
-      offset, because a value doesn't know the region that it was entered with.
-      <literal>TZD</literal>, the abbreviation of the time zone of the session,
-      is only for <function>TO_CHAR</function>.
+      <literal>+02:00</literal> or the name of a region, and writes what the
+      value has, a region in capitals.  <literal>TZD</literal> is the abbreviation
+      of the region's time, such as <literal>CEST</literal>.  See <xref
+      linkend="ivorysql-ora-time-zone"/>.
      </para>
     </listitem>
    </varlistentry>
@@ -510,8 +510,21 @@ ALTER SESSION SET <replaceable>name</replaceable> = <replaceable>value</replacea
    </varlistentry>
 
    <varlistentry>
+    <term><literal>ERROR_ON_OVERLAP_TIME</literal></term>
+    <listitem>
+     <para>
+      With <literal>TRUE</literal>, a conversion to <type>TIMESTAMP WITH TIME
+      ZONE</type> raises <literal>ORA-01883</literal> for a local time that exists
+      twice, because the clocks are set back.  With <literal>FALSE</literal>, the
+      default, the standard time is taken.  See <xref
+      linkend="ivorysql-ora-time-zone"/>.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
     <term><literal>RECYCLEBIN</literal>, <literal>GLOBAL_NAMES</literal>,
-     <literal>ERROR_ON_OVERLAP_TIME</literal>, <literal>FLAGGER</literal>,
+     <literal>FLAGGER</literal>,
      <literal>PLSQL_V2_COMPATIBILITY</literal>,
      <literal>STANDBY_MAX_DATA_DELAY</literal></term>
     <listitem>
@@ -1822,6 +1835,163 @@ MIDDLE EARTH | numeric_characters | "; "
     change the names of that language later, these must be made again.
    </para>
   </sect3>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-time-zone">
+  <title><type>TIMESTAMP WITH TIME ZONE</type></title>
+
+  <para>
+   As in <productname>Oracle</productname>, a value of the type
+   <type>TIMESTAMP WITH TIME ZONE</type> is a moment and a time zone, which is
+   either an offset such as <literal>+02:00</literal> or a region such as
+   <literal>Europe/Berlin</literal>.  It is shown in this time zone, whatever that
+   of the session is.  This differs from <productname>PostgreSQL</productname>'s
+   type <type>timestamptz</type>, which only has the moment, as
+   <type>TIMESTAMP WITH LOCAL TIME ZONE</type> does.  A value needs 12 bytes.
+  </para>
+
+<programlisting>
+CREATE TABLE flights (departure TIMESTAMP WITH TIME ZONE);
+INSERT INTO flights VALUES (TIMESTAMP '2026-07-01 12:00:00 Asia/Tokyo');
+INSERT INTO flights VALUES (TIMESTAMP '2026-07-01 05:00:00 +02:00');
+SELECT to_char(departure, 'HH24:MI TZR') FROM flights;       -- 12:00 ASIA/TOKYO, 05:00 +02:00
+SELECT COUNT(DISTINCT departure) FROM flights;               -- 1
+</programlisting>
+
+  <itemizedlist>
+   <listitem>
+    <para>
+     Comparisons, <literal>DISTINCT</literal>, <literal>GROUP BY</literal>,
+     <literal>UNION</literal>, joins, and unique indexes only look at the moment.
+     Which of several equal values these, <function>MIN</function> and
+     <function>MAX</function> return is not defined, so the time zone can be that of
+     any of them.  An index-only scan returns the time zone of each value.  The type can be
+     compared with <type>DATE</type> and <type>TIMESTAMP</type>, which are taken in
+     the time zone of the session, and with <type>TIMESTAMP WITH LOCAL TIME
+     ZONE</type>.  Unlike in <productname>Oracle</productname>, a primary key on
+     such a column is allowed.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <literal>CURRENT_TIMESTAMP</literal> and conversions of other types have the
+     time zone of the session, <literal>SYSTIMESTAMP</literal> the offset of the
+     server's operating system.  <literal>AT TIME ZONE</literal>,
+     <literal>AT LOCAL</literal> and <function>FROM_TZ</function> return the time
+     zone that is given.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     An interval is added to the moment in UTC, also if it has years or months.  So
+     the local hour can change if the clocks are changed in between.  After
+     adding a number, the result is a <type>DATE</type>.  The difference of two
+     values is the interval between the moments.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <function>EXTRACT</function> returns the year, month, day, hour and minute in
+     UTC.  <literal>TIMEZONE_HOUR</literal>, <literal>TIMEZONE_MINUTE</literal>,
+     <literal>TIMEZONE_REGION</literal> and <literal>TIMEZONE_ABBR</literal> are
+     those of the value; without a region, the last two are
+     <literal>UNKNOWN</literal> and <literal>UNK</literal>.
+     <function>TO_CHAR</function> shows the local time of the value instead, so
+     <literal>EXTRACT(HOUR FROM x)</literal> and <literal>TO_CHAR(x,
+     'HH24')</literal> can differ.  <function>EXTRACT</function> from a
+     <type>TIMESTAMP WITH LOCAL TIME ZONE</type> uses the time zone of the
+     session for everything.  All other functions and the conversions to <type>DATE</type> and
+     <type>TIMESTAMP</type> use the local time of the value.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     A local time that a region doesn't have, because the clocks are set forward,
+     is the error <literal>ORA-01878</literal>.  This is also so if a
+     <type>DATE</type> or <type>TIMESTAMP</type> is compared with a value of this
+     type.  A local time that exists twice is the standard time, unless the
+     abbreviation says something else:
+     <literal>TIMESTAMP '2026-10-25 02:30:00 Europe/Berlin CEST'</literal>.  An
+     abbreviation that doesn't fit is the error <literal>ORA-01857</literal>.  If
+     <varname>error_on_overlap_time</varname> is on, conversions raise
+     <literal>ORA-01883</literal> without an abbreviation, but literals and
+     <function>FROM_TZ</function> don't.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     The regions are those of the <acronym>IANA</acronym> time zone database, and
+     their names can be written in any case.  Abbreviations such as
+     <literal>PST</literal> are not regions, unless the database has them as names,
+     as <literal>EST</literal>.  Offsets can be from
+     <literal>-15:59</literal> to <literal>+15:00</literal>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     If the format has a blank before the time zone and the string has a sign
+     there, the sign is only a separator, as in <productname>Oracle</productname>:
+     <literal>10:00:00-08:00</literal> has the offset <literal>+08:00</literal>
+     with the format <literal>HH24:MI:SS TZR</literal>.  Use
+     <literal>HH24:MI:SSTZR</literal> for such strings.  With
+     <literal>TZR</literal>, an offset such as <literal>-08</literal> is eight
+     hours, and <literal>-0800</literal> is an error, while
+     <productname>Oracle</productname> takes the offset of the session for both.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     In PostgreSQL mode, for example for clients on port 5432, the values are
+     written with their offset and without the name of a region, so that drivers can
+     read them.  Unless <varname>nls_timestamp_tz_format</varname> is changed, all
+     forms that <type>timestamptz</type> accepts can be entered there, such as
+     <literal>2026-07-01 12:00:00-08</literal>, and also names of regions.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     A dump has the offset and the region, as do logical replication,
+     <literal>postgres_fdw</literal> and, unless
+     <varname>nls_timestamp_tz_format</varname> is changed,
+     <literal>dblink</literal> and <command>COPY</command> in the text and csv
+     formats: <literal>2026-10-25 02:30:00.000000 +02:00 Europe/Berlin</literal>.
+     So no value changes, also in an hour that exists twice.  With a format of your
+     own, <command>COPY</command> and <literal>dblink</literal> use it;
+     <literal>TZR TZD</literal> in it keeps everything.  A server that doesn't know
+     the region raises an error.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     A value with a region contains the number of the region in a list that comes
+     with the server, and that names are only added to.  The rules are those of the
+     time zone data, which can be the ones of the operating system.  If the rules of
+     a region change, the moment of a stored value stays, and its local time
+     changes.  If the time zone data lack a region, showing a value is the error
+     <literal>ORA-01882</literal>.  Comparisons, indexes and dumps still work; a
+     dump has the time in UTC and the name of the region then.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     <literal>ora_btree_gist</literal> supports the type, but without index-only
+     scans, as its indexes only have the moments.
+    </para>
+   </listitem>
+  </itemizedlist>
+
+  <para>
+   In older versions, values of this type had no time zone.
+   <application>pg_upgrade</application> refuses such a database if it has columns
+   of this type, and names them.  Use <application>pg_dump</application> and
+   <application>pg_restore</application>, or change the type of the columns to
+   <type>TIMESTAMP WITH LOCAL TIME ZONE</type> first.  As the older versions write
+   the values with the offset <literal>+00:00</literal>, they have this offset
+   afterwards.  To get the time zone of a region, run
+   <literal>UPDATE <replaceable>table</replaceable> SET
+   <replaceable>column</replaceable> = <replaceable>column</replaceable> AT TIME
+   ZONE '<replaceable>region</replaceable>'</literal>.
+  </para>
  </sect2>
 
  <sect2 id="ivorysql-ora-number-text">

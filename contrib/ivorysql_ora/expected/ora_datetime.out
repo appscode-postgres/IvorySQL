@@ -582,7 +582,7 @@ INSERT INTO TEST_TIMESTAMPTZ VALUES('2000-2-28');
 SELECT TIMESTAMP'1990-1-1 11:11:11 +04:30';
          oratimestamp          
 -------------------------------
- 1989-12-31 22:41:11.000000000
+ 1990-01-01 11:11:11.000000000
 (1 row)
 
 -- Comparison operator
@@ -840,7 +840,7 @@ SELECT date'2016-11-26' - timestamp'2015-10-26 11:11:11';
 SELECT date'2016-11-26' - timestamp'2015-10-26 11:11:11 +06:00';
            ?column?            
 -------------------------------
- +000000397 01:48:49.000000000
+ +000000397 02:48:49.000000000
 (1 row)
 
 -- oradate - oratimestampltz
@@ -910,7 +910,7 @@ SELECT timestamp'2016-11-26 23:30:59.123456' - date'2015-9-20';
 SELECT timestamp'2016-11-26 23:30:59.123456' - timestamp'2015-9-20 13:45:45.111111 +04:30';
            ?column?            
 -------------------------------
- +000000433 21:15:14.012345000
+ +000000433 22:15:14.012345000
 (1 row)
 
 -- oratimestamp - oratimestampltz
@@ -973,14 +973,14 @@ SELECT timestamp'2016-11-26 23:30:59.123456 +06:30' - timestamp'2015-9-20 13:45:
 SELECT timestamp'2016-11-26 23:30:59.123456 +06:30' - date'2015-9-20';
            ?column?            
 -------------------------------
- +000000433 09:00:59.123456000
+ +000000433 10:00:59.123456000
 (1 row)
 
 -- oratimestamptz - oratimestamp
 SELECT timestamp'2016-11-26 23:30:59.123456 +06:30' - timestamp'2015-9-20 13:45:45.111111';
            ?column?            
 -------------------------------
- +000000432 19:15:14.012345000
+ +000000432 20:15:14.012345000
 (1 row)
 
 -- oratimestamptz - oratimestampltz
@@ -994,42 +994,42 @@ SELECT timestamp'2016-11-26 23:30:59.123456 +06:30' - timestamp '2015-9-20 13:45
 SELECT timestamp'2016-11-26 23:30:59.123456 +06:30' - interval'10-11' year to month;
            ?column?            
 -------------------------------
- 2005-12-26 09:00:59.123456000
+ 2005-12-26 23:30:59.123456000
 (1 row)
 
 -- oratimestamptz - interval day to second 
 SELECT timestamp'2016-11-26 23:30:59.123456 +06:30' - interval'365 11:11:11' day(3) to second;
            ?column?            
 -------------------------------
- 2015-11-26 21:49:48.123456000
+ 2015-11-27 12:19:48.123456000
 (1 row)
 
 -- oratimestamptz - number
 SELECT timestamp'2016-11-26 23:30:59.123456 +06:30' - 11.11;
       ?column?       
 ---------------------
- 2016-11-15 06:22:35
+ 2016-11-15 20:52:35
 (1 row)
 
 -- oratimestamptz + interval year to month
 SELECT timestamp'2016-11-26 23:30:59.123456 +06:30' + interval'10-11' year to month;
            ?column?            
 -------------------------------
- 2027-10-26 09:00:59.123456000
+ 2027-10-26 23:30:59.123456000
 (1 row)
 
 -- oratimestamptz + interval day to second 
 SELECT timestamp'2016-11-26 23:30:59.123456 +06:30' + interval'365 11:11:11' day(3) to second;
            ?column?            
 -------------------------------
- 2017-11-26 20:12:10.123456000
+ 2017-11-27 10:42:10.123456000
 (1 row)
 
 -- oratimestamptz + number
 SELECT timestamp'2016-11-26 23:30:59.123456 +06:30' + 11.11;
       ?column?       
 ---------------------
- 2016-12-07 11:39:23
+ 2016-12-08 02:09:23
 (1 row)
 
 -- oratimestampltz - oratimestampltz
@@ -1134,14 +1134,14 @@ SELECT interval'365 11:11:11' day(3) to second + timestamp'2016-11-26 11:11:11.1
 SELECT interval'10-11' year to month + timestamp'2016-11-26 11:11:11.123456 +06:30';
            ?column?            
 -------------------------------
- 2027-10-25 20:41:11.123456000
+ 2027-10-26 11:11:11.123456000
 (1 row)
 
 -- interval day to second + oratimestamptz
 SELECT interval'365 11:11:11' day(3) to second + timestamp'2016-11-26 11:11:11.123456 +06:30';
            ?column?            
 -------------------------------
- 2017-11-26 07:52:22.123456000
+ 2017-11-26 22:22:22.123456000
 (1 row)
 
 -- interval year to month + oratimestampltz
@@ -1228,7 +1228,7 @@ SELECT 123.456 + timestamp'2016-11-26 11:11:11.123456';
 SELECT 123.456 + timestamp'2016-11-26 11:11:11.123456 +06:30';
       ?column?       
 ---------------------
- 2017-03-29 07:37:49
+ 2017-03-29 22:07:49
 (1 row)
 
 -- number + oratimestampltz

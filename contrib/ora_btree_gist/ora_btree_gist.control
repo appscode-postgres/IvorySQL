@@ -1,6 +1,6 @@
 # ora_btree_gist extension
 comment = 'support for oracle indexing common datatypes in GiST'
-default_version = '1.0'
+default_version = '1.1'
 module_pathname = '$libdir/ora_btree_gist'
 relocatable = false
 trusted = true

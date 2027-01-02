@@ -1950,6 +1950,7 @@ OraSort
 OraSystemEvent
 OraTerritory
 OraTerritoryField
+OraTimestampTz
 OraTrigAction
 OraTrigStmt
 OuterJoinClauseInfo

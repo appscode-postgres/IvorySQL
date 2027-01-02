@@ -26,9 +26,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 -- Check handling of list GUCs
@@ -72,9 +72,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 -- SET LOCAL within a transaction that commits
@@ -94,9 +94,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 COMMIT;
@@ -113,9 +113,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 -- SET should be reverted after ROLLBACK
@@ -135,9 +135,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 ROLLBACK;
@@ -154,9 +154,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 -- Some tests with subtransactions
@@ -170,9 +170,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 SAVEPOINT first_sp;
@@ -191,9 +191,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 ROLLBACK TO first_sp;
@@ -204,9 +204,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 SAVEPOINT second_sp;
@@ -219,9 +219,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 SAVEPOINT third_sp;
@@ -240,9 +240,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 ROLLBACK TO third_sp;
@@ -259,9 +259,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 ROLLBACK TO second_sp;
@@ -278,9 +278,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 ROLLBACK;
@@ -297,9 +297,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 -- SET LOCAL with Savepoints
@@ -317,9 +317,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 SAVEPOINT sp;
@@ -338,9 +338,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 ROLLBACK TO sp;
@@ -357,9 +357,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 ROLLBACK;
@@ -376,9 +376,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 -- SET LOCAL persists through RELEASE (which was not true in 8.0-8.2)
@@ -396,9 +396,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 SAVEPOINT sp;
@@ -417,9 +417,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 RELEASE SAVEPOINT sp;
@@ -436,9 +436,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 ROLLBACK;
@@ -455,9 +455,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 -- SET followed by SET LOCAL
@@ -479,9 +479,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 COMMIT;
@@ -498,9 +498,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 --
@@ -515,9 +515,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 RESET datestyle;
@@ -528,9 +528,9 @@ SHOW datestyle;
 (1 row)
 
 SELECT '2006-08-13 12:34:56'::timestamptz;
-          oratimestamptz           
------------------------------------
- 2006-08-13 12:34:56.000000 -07:00
+                 oratimestamptz                 
+------------------------------------------------
+ 2006-08-13 12:34:56.000000 AMERICA/LOS_ANGELES
 (1 row)
 
 -- Test some simple error cases

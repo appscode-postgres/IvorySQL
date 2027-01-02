@@ -31,7 +31,8 @@
  * connections that transmit values.  PostgreSQL's types can read these formats,
  * too, and the output of PostgreSQL's types in the ISO style can be read with
  * them.  TIMESTAMP WITH LOCAL TIME ZONE has no time zone in its output, so the
- * time zone must be known as well.
+ * time zone must be known as well.  ivorysql.iso_datetime_io is for TIMESTAMP
+ * WITH TIME ZONE, whose output has both the offset and the region then.
  *
  * The other settings are for expressions that are sent to the server: these
  * must mean the same there.
@@ -44,6 +45,7 @@
 	"SELECT pg_catalog.set_config(s.name, f.value, false) " \
 	"FROM pg_catalog.pg_settings s JOIN (VALUES " \
 	"('TimeZone', 'GMT'), " \
+	"('ivorysql.iso_datetime_io', 'gmt'), " \
 	"('ivorysql.datetime_ignore_nls_mask', '0'), " \
 	"('nls_calendar', 'GREGORIAN'), " \
 	"('nls_date_format', 'YYYY-MM-DD HH24:MI:SS BC'), " \

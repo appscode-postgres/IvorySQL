@@ -51,6 +51,7 @@
 
 PG_FUNCTION_INFO_V1(sysdate);
 PG_FUNCTION_INFO_V1(ora_current_timestamp);
+PG_FUNCTION_INFO_V1(ora_systimestamp);
 PG_FUNCTION_INFO_V1(ora_local_timestamp);
 PG_FUNCTION_INFO_V1(ora_current_date);
 PG_FUNCTION_INFO_V1(last_day);
@@ -301,7 +302,21 @@ ora_current_timestamp(PG_FUNCTION_ARGS)
 		OraAdjustTimestampForTypmod((Timestamp *) &timestamp, n);
 	}
 
-	PG_RETURN_TIMESTAMPTZ(timestamp);
+	PG_RETURN_ORATIMESTAMPTZ(ora_timestamptz_at_session(timestamp));
+}
+
+/*
+ * Returns the current date and time with the offset of the time zone that SYSDATE
+ * has.
+ */
+Datum
+ora_systimestamp(PG_FUNCTION_ARGS)
+{
+	OraTimestampTz value;
+
+	value.moment = GetStatementClockTimestamp();
+	value.zone = GetOraSystemOffset(value.moment);
+	PG_RETURN_ORATIMESTAMPTZ(value);
 }
 
 /*
@@ -771,32 +786,10 @@ months_between(PG_FUNCTION_ARGS)
 Datum
 ora_from_tz(PG_FUNCTION_ARGS)
 {
-	Timestamp	day = PG_GETARG_TIMESTAMP(0);
-	text	   *day_txt = PG_GETARG_TEXT_PP(1);
-	TimestampTz result;
-	struct pg_tm tt,
-			   *tm = &tt;
-	pg_tz	   *timezonedat;
-	char	   *day_char = text_to_cstring(day_txt);
-	fsec_t		fsec;
-	int			tz;
+	Timestamp	local = PG_GETARG_TIMESTAMP(0);
+	int32		zone = ora_tz_parse(text_to_cstring(PG_GETARG_TEXT_PP(1)));
 
-	if ((timezonedat = ora_make_timezone(&day_char)) == NULL)
-	{
-		ereport(ERROR,
-				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-				 errmsg("timezone is not ok")));
-	}
-
-	if (timestamp2tm(day, NULL, tm, &fsec, NULL, NULL) != 0)
-		ereport(ERROR,
-				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-				 errmsg("timestamp out of range")));
-
-	tz = DetermineTimeZoneOffset(tm, timezonedat);
-	tm2timestamp(tm, fsec, &tz, &result);
-
-	PG_RETURN_TIMESTAMPTZ(result);
+	PG_RETURN_ORATIMESTAMPTZ(ora_timestamptz_from_local(local, zone, NULL, false));
 }
 
 /*
@@ -806,10 +799,7 @@ ora_from_tz(PG_FUNCTION_ARGS)
 Datum
 ora_sys_extract_utc(PG_FUNCTION_ARGS)
 {
-	TimestampTz timestamp = PG_GETARG_TIMESTAMP(0);
-	Timestamp	result = timestamp;
-
-	PG_RETURN_TIMESTAMP(result);
+	PG_RETURN_TIMESTAMP(PG_GETARG_ORATZ_MOMENT(0));
 }
 
 /*
@@ -964,65 +954,17 @@ to_oratimestamp3(PG_FUNCTION_ARGS)
 Datum
 to_oratimestamptz1(PG_FUNCTION_ARGS)
 {
-	text	   *date_txt = PG_GETARG_TEXT_P(0);
-	Oid			collid = PG_GET_COLLATION();
-	Timestamp	result;
-	int			tz;
-	struct pg_tm tm;
-	fsec_t		fsec;
-	DateTimeErrorExtra extra;
-
-	ora_do_to_timestamp(date_txt, cstring_to_text(nls_timestamp_tz_format), collid, false, &tm, &fsec, NULL, NULL, NULL);
-
-	if (tm.tm_zone)
-	{
-		int			dterr = DecodeTimezone((char *) tm.tm_zone, &tz);
-
-		if (dterr)
-			DateTimeParseError(dterr, &extra, text_to_cstring(date_txt), "timestamptz", NULL);
-	}
-	else
-		tz = DetermineTimeZoneOffset(&tm, session_timezone);
-
-	if (tm2timestamp(&tm, fsec, &tz, &result) != 0)
-		ereport(ERROR,
-				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-				 errmsg("oratimestamptz out of range")));
-
-	PG_RETURN_TIMESTAMP(result);
+	PG_RETURN_ORATIMESTAMPTZ(ora_string_to_timestamptz(PG_GETARG_TEXT_PP(0),
+													   cstring_to_text(nls_timestamp_tz_format),
+													   PG_GET_COLLATION()));
 }
 
 Datum
 to_oratimestamptz2(PG_FUNCTION_ARGS)
 {
-	text	   *date_txt = PG_GETARG_TEXT_P(0);
-	text	   *fmt = PG_GETARG_TEXT_P(1);
-	Oid			collid = PG_GET_COLLATION();
-	Timestamp	result;
-	int			tz;
-	struct pg_tm tm;
-	fsec_t		fsec;
-	DateTimeErrorExtra extra;
-
-	ora_do_to_timestamp(date_txt, fmt, collid, false, &tm, &fsec, NULL, NULL, NULL);
-
-	if (tm.tm_zone)
-	{
-		int			dterr = DecodeTimezone((char *) tm.tm_zone, &tz);
-
-		if (dterr)
-			DateTimeParseError(dterr, &extra, text_to_cstring(date_txt), "timestamptz", NULL);
-	}
-	else
-		tz = DetermineTimeZoneOffset(&tm, session_timezone);
-
-
-	if (tm2timestamp(&tm, fsec, &tz, &result) != 0)
-		ereport(ERROR,
-				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-				 errmsg("oratimestamptz out of range")));
-
-	PG_RETURN_TIMESTAMP(result);
+	PG_RETURN_ORATIMESTAMPTZ(ora_string_to_timestamptz(PG_GETARG_TEXT_PP(0),
+													   PG_GETARG_TEXT_PP(1),
+													   PG_GET_COLLATION()));
 }
 
 Datum
@@ -1082,6 +1024,18 @@ timestamp_to_varchar(FunctionCallInfo fcinfo, bool tz, const text *fmt)
 	PG_RETURN_TEXT_P(result);
 }
 
+static Datum
+timestamptz_to_varchar(FunctionCallInfo fcinfo, const text *fmt)
+{
+	text	   *result = ora_timestamptz_to_char(PG_GETARG_ORATIMESTAMPTZ(0), fmt,
+												 ora_argument_digits(fcinfo), true,
+												 PG_GET_COLLATION());
+
+	if (result == NULL)
+		PG_RETURN_NULL();
+	PG_RETURN_TEXT_P(result);
+}
+
 Datum
 oratimestamp_to_char1(PG_FUNCTION_ARGS)
 {
@@ -1103,13 +1057,13 @@ oratimestamp_to_char3(PG_FUNCTION_ARGS)
 Datum
 oratimestamptz_to_char1(PG_FUNCTION_ARGS)
 {
-	return timestamp_to_varchar(fcinfo, true, cstring_to_text(nls_timestamp_tz_format));
+	return timestamptz_to_varchar(fcinfo, cstring_to_text(nls_timestamp_tz_format));
 }
 
 Datum
 oratimestamptz_to_char2(PG_FUNCTION_ARGS)
 {
-	return timestamp_to_varchar(fcinfo, true, PG_GETARG_TEXT_PP(1));
+	return timestamptz_to_varchar(fcinfo, PG_GETARG_TEXT_PP(1));
 }
 
 Datum
