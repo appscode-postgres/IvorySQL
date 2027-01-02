@@ -165,7 +165,8 @@ printtup_startup(DestReceiver *self, int operation, TupleDesc typeinfo)
 /*
  * Get the type of a column for a client that wants to know about CLOB, BLOB,
  * RAW and the like, see ivorysql.report_domain_types.  They are domains over
- * text and bytea.
+ * text and bytea.  Collection types are domains over arrays, and the client gets
+ * those, too: an array doesn't tell which type it is, or that it is one.
  */
 static Oid
 get_reported_type(Oid typid, int32 *typmod)
@@ -179,7 +180,7 @@ get_reported_type(Oid typid, int32 *typmod)
 		if (!HeapTupleIsValid(tup))
 			elog(ERROR, "cache lookup failed for type %u", typid);
 		type = (Form_pg_type) GETSTRUCT(tup);
-		if (type->typtype != TYPTYPE_DOMAIN)
+		if (type->typtype != TYPTYPE_DOMAIN || type->typcollkind != TYPCOLL_NONE)
 		{
 			ReleaseSysCache(tup);
 			break;
