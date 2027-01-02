@@ -307,6 +307,73 @@ END;
 /
 CALL nc_ch(false); CALL nc_ch(true); CALL nc_ch(false);
 DROP PROCEDURE nc_ch;
+-- A deleted element stays deleted if the elements have a length or a precision.
+-- Only a query and a table number the elements again.
+CREATE TYPE cc_nt AS TABLE OF NUMBER(5,2);
+CREATE TYPE cc_va AS VARRAY(5) OF VARCHAR2(5);
+CREATE TYPE cc_ob AS OBJECT (k NUMBER(3), c cc_nt);
+/
+CREATE TABLE cc_tab (id NUMBER, c cc_nt) NESTED TABLE c STORE AS cc_tab_c;
+CREATE PACKAGE cc IS
+  TYPE t IS TABLE OF NUMBER(5,2); TYPE tt IS TABLE OF t; TYPE vs IS TABLE OF VARCHAR2(3); TYPE vl IS TABLE OF VARCHAR2(10); TYPE aa IS TABLE OF NUMBER(5,2) INDEX BY PLS_INTEGER; TYPE ast IS TABLE OF VARCHAR2(5) INDEX BY VARCHAR2(5);
+  PROCEDURE show(n VARCHAR2, x t); PROCEDURE i(x IN t); PROCEDURE o(x OUT t); PROCEDURE io(x IN OUT t);
+  PROCEDURE no(x IN OUT NOCOPY t);
+END;
+/
+CREATE PACKAGE BODY cc IS
+  PROCEDURE show(n VARCHAR2, x t) IS
+  BEGIN RAISE NOTICE '%: count % first % next(1) % last % exists(2) % exists(3) %', n, x.COUNT, x.FIRST, x.NEXT(1), x.LAST, x.EXISTS(2), x.EXISTS(3); END;
+  PROCEDURE i(x IN t) IS y t := x; BEGIN show('in', x); show('copy of in', y); END;
+  PROCEDURE o(x OUT t) IS BEGIN x := t(1, 2, 3, 4); x.DELETE(2); x.DELETE(4); END;
+  PROCEDURE io(x IN OUT t) IS BEGIN show('in out', x); x.DELETE(1); END;
+  PROCEDURE no(x IN OUT NOCOPY t) IS BEGIN x.DELETE(3); END;
+END;
+/
+DECLARE a cc.t := cc.t(1, 2, 3); b cc.t; n cc.tt := cc.tt(cc.t(1, 2, 3), cc.t(4)); m cc.tt; BEGIN
+  a.DELETE(2); b := a; cc.show('b := a', b); a := b; cc.show('a := b', a);
+  b(3) := 7; cc.show('a after change of b', a); RAISE NOTICE '% %', a(3), b(3);
+  a := cc.t(1, 2, 3); a.DELETE(3); b := a; cc.show('last deleted', b); b.EXTEND; b(b.LAST) := 9; RAISE NOTICE 'extended: last % %', b.LAST, b.COUNT;
+  n(1).DELETE(2); m := n; cc.show('nested', m(1)); m(2) := m(1); cc.show('nested element', m(2)); n.DELETE(1); m := n; RAISE NOTICE 'outer: % % %', m.COUNT, m.FIRST, m.EXISTS(1);
+  a := cc.t(1, 2, 3); a.DELETE; b := a; RAISE NOTICE 'empty: % %', b.COUNT, b.FIRST;
+END;
+/
+DECLARE a cc.t := cc.t(1, 2, 3); b cc.t; BEGIN a.DELETE(2); cc.i(a); cc.o(b); cc.show('out', b); cc.io(a); cc.show('after in out', a); cc.no(a); cc.show('after nocopy', a);
+  BEGIN RAISE NOTICE '%', b(2); EXCEPTION WHEN NO_DATA_FOUND THEN RAISE NOTICE 'no data found'; END; END;
+/
+DECLARE v cc_va := cc_va('a', 'b', 'c'); w cc_va; a cc.aa; b cc.aa; s cc.ast; s2 cc.ast; BEGIN
+  w := v; w.TRIM; w.EXTEND(2); RAISE NOTICE 'varray % % %', w.COUNT, w.LAST, v.COUNT;
+  BEGIN v.DELETE(2); EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'varray delete: %', SQLERRM; END;
+  a(10) := 1; a(20) := 2; a(30) := 3; a.DELETE(20); b := a; RAISE NOTICE 'assoc % % % %', b.COUNT, b.FIRST, b.NEXT(10), b.EXISTS(20);
+  s('x') := 'one'; s('y') := 'two'; s.DELETE('x'); s2 := s; RAISE NOTICE 'assoc string % %', s2.COUNT, s2.FIRST; END;
+/
+DECLARE x cc_nt := cc_nt(1, 2, 3); y cc_nt; o cc_ob; p cc_ob; BEGIN
+  x.DELETE(2); y := x; RAISE NOTICE 'schema type % % %', y.COUNT, y.NEXT(1), y.EXISTS(2);
+  o := cc_ob(1, x); RAISE NOTICE 'object % % %', o.c.COUNT, o.c.NEXT(1), o.c.EXISTS(2); p := o; RAISE NOTICE 'object copy % % %', p.c.COUNT, p.c.NEXT(1), p.c.EXISTS(2);
+  o.c.DELETE(1); p := o; RAISE NOTICE 'object delete % % %', p.c.COUNT, p.c.FIRST, p.c.EXISTS(3);
+  INSERT INTO cc_tab VALUES (1, x); SELECT c INTO y FROM cc_tab WHERE id = 1; RAISE NOTICE 'from the table % % % %', y.COUNT, y.NEXT(1), y.LAST, y(2);
+  UPDATE cc_tab SET c = x WHERE id = 1 RETURNING c INTO y; RAISE NOTICE 'returning % % %', y.COUNT, y.NEXT(1), y.LAST;
+  SELECT CAST(x AS cc_nt) INTO y FROM dual; RAISE NOTICE 'through a query % % %', y.COUNT, y.NEXT(1), y.LAST;
+  SELECT COUNT(*) INTO o.k FROM TABLE(x); RAISE NOTICE 'TABLE() %', o.k; END;
+/
+DECLARE c SYS_REFCURSOR; b cc.vs; l cc.vl := cc.vl('abc', 'de'); n cc.t; CURSOR k IS SELECT LEVEL / 3 FROM dual CONNECT BY LEVEL <= 4; BEGIN
+  OPEN k; FETCH k BULK COLLECT INTO n LIMIT 3; CLOSE k; RAISE NOTICE 'bulk %', n; n.DELETE(2); cc.show('bulk', n);
+  OPEN c FOR SELECT 'abcd' FROM dual; BEGIN FETCH c BULK COLLECT INTO b; EXCEPTION WHEN VALUE_ERROR THEN RAISE NOTICE 'bulk too long: % %', SQLCODE, SQLERRM; END; CLOSE c;
+  BEGIN SELECT 1000 * LEVEL BULK COLLECT INTO n FROM dual CONNECT BY LEVEL <= 2; EXCEPTION WHEN VALUE_ERROR THEN RAISE NOTICE 'bulk number: %', SQLERRM; END; END;
+/
+-- a conversion that fails doesn't change the target
+DECLARE a cc.vs := cc.vs('a', 'b', 'c'); q cc.t := cc.t(1, 2, 3); BEGIN
+  a.DELETE(2); BEGIN a := cc.vs('x', 'toolong', 'z'); EXCEPTION WHEN VALUE_ERROR THEN RAISE NOTICE 'constructor: % %', SQLCODE, SQLERRM; END; RAISE NOTICE '% % %', a, a.COUNT, a.EXISTS(2);
+  q.DELETE(2); BEGIN q := cc.t(1, 99999, 3); EXCEPTION WHEN VALUE_ERROR THEN RAISE NOTICE 'number: % %', SQLCODE, SQLERRM; END; RAISE NOTICE '% % %', q, q.COUNT, q.EXISTS(2);
+  BEGIN a(1) := 'toolong'; EXCEPTION WHEN VALUE_ERROR THEN RAISE NOTICE 'element: %', SQLERRM; END; RAISE NOTICE '% %', a(1), a.EXISTS(2); END;
+/
+-- another type with the same elements is an error
+DECLARE a cc.vs := cc.vs('a'); l cc.vl; BEGIN l := a; RAISE NOTICE 'accepted %', l; END;
+/
+DROP PACKAGE cc;
+DROP TABLE cc_tab;
+DROP TYPE cc_ob;
+DROP TYPE cc_nt;
+DROP TYPE cc_va;
 DROP TABLE nc_c, nc_t, nc_e;
 DROP FUNCTION nc_f; DROP FUNCTION nc_fo;
 DROP PACKAGE nc_pk;

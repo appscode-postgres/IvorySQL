@@ -4423,6 +4423,15 @@ transformPLAssignStmtTarget(ParseState *pstate, List *tlist,
 		 * rather bogus, but it's needed for backwards compatibility.
 		 */
 	}
+	else if (targettype == type_id && pstate->p_plisql_expr &&
+			 type_is_array_domain(targettype))
+	{
+		/*
+		 * A collection whose elements have a length or a precision.  The
+		 * PL/iSQL executor converts them, because an ordinary conversion would
+		 * number the elements after a deleted one again.
+		 */
+	}
 	else
 	{
 		/*
