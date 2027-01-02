@@ -61,6 +61,55 @@ CREATE PUBLICATION regress_pe_pub FOR TABLE t WHERE (pe.det(a) > 1);
 CREATE PUBLICATION regress_pe_pub FOR TABLE t WHERE (a = 1 OR pe.bool(a));
 CREATE PUBLICATION regress_pe_pub FOR TABLE t WHERE (pe_obj(a).m() = 1);
 
+-- Stored columns, indexes and partition keys can if they are DETERMINISTIC.
+CREATE TABLE t_stored (a number, b number GENERATED ALWAYS AS (pe.vol(a)) STORED);
+CREATE TABLE t_stored (a number, b number GENERATED ALWAYS AS (pe.det(a)) STORED);
+INSERT INTO t_stored (a) VALUES (1), (NULL);
+SELECT * FROM t_stored ORDER BY a;
+CREATE INDEX t_vol ON t (pe.vol(a));
+CREATE INDEX t_bool ON t (a) WHERE pe.bool(a);
+CREATE INDEX t_det ON t (pe.det(a));
+CREATE UNIQUE INDEX t_part ON t (a) WHERE pe.det(a) > 2;
+CREATE INDEX t_obj ON t (pe_obj(a).m());
+CREATE TABLE p_vol (a number) PARTITION BY RANGE ((pe.vol(a)));
+-- The clause has to be in the declaration, whether the body is loaded or not.
+DISCARD ALL;
+SET search_path = regress_pe, public;
+CREATE INDEX t_late ON t (pe.late(a));
+SELECT pe.late(1) FROM dual;
+CREATE INDEX t_late ON t (pe.late(a));
+CREATE TABLE t_late (a number, b number GENERATED ALWAYS AS (pe.late(a)) STORED);
+CREATE TABLE p_det (a number) PARTITION BY RANGE ((pe.det(a)));
+CREATE TABLE p_det_1 PARTITION OF p_det FOR VALUES FROM (0) TO (10);
+CREATE TABLE p_det_2 PARTITION OF p_det FOR VALUES FROM (10) TO (20);
+INSERT INTO p_det VALUES (1), (7);
+SELECT tableoid::regclass, a FROM p_det ORDER BY a;
+
+-- The same for a copy of a table, whose expressions come from the catalog
+CREATE TABLE t_like (LIKE t_stored INCLUDING ALL);
+CREATE TABLE t_like2 (LIKE t INCLUDING ALL);
+INSERT INTO t_like (a) VALUES (4);
+SELECT * FROM t_like;
+
+-- The index is used.
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+EXPLAIN (COSTS OFF) SELECT a FROM t WHERE pe.det(a) = 6;
+SELECT a FROM t WHERE pe.det(a) = 6;
+RESET enable_seqscan;
+RESET enable_bitmapscan;
+
+-- COPY calls a function in a default value for one row after the other.
+CREATE TABLE counted (a number, c number DEFAULT pe.rows_now());
+COPY counted (a) FROM stdin;
+1
+2
+3
+\.
+SELECT * FROM counted ORDER BY a;
+
+DROP TABLE t_stored, t_like, t_like2, p_det, counted;
+
 DROP TABLE t, s;
 DROP TYPE pe_obj;
 DROP PACKAGE pe;

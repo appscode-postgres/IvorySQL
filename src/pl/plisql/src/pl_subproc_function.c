@@ -890,6 +890,14 @@ plisql_check_subprocfunc_properties(PLiSQL_subproc_function * subprocfunc,
 				elog(ERROR, "wrong type of function proper:%d", proper->proper_type);
 				break;
 		}
+		/*
+		 * Callers only see the declaration.  The body may not be loaded, so
+		 * DETERMINISTIC there says nothing if the declaration lacks it.
+		 */
+		if (proper->proper_type == FUNC_PROPER_DETERMINISTIC &&
+			!isdeclare && subprocfunc->has_declare)
+			continue;
+
 		/* Merge into destination properties */
 		foreach(dlc, subprocfunc->properties)
 		{
@@ -1080,6 +1088,7 @@ plisql_register_internal_func(void)
 	plisql_internal_funcs.get_subproc_arg_info = plisql_get_subproc_arg_info;
 	plisql_internal_funcs.get_subproc_prokind = plisql_get_subproc_prokind;
 	plisql_internal_funcs.get_subproc_collection_type = plisql_get_subproc_collection_type;
+	plisql_internal_funcs.subproc_is_deterministic = plisql_subproc_is_deterministic;
 	plisql_internal_funcs.subproc_should_change_return_type = plisql_subproc_should_change_return_type;
 
 	plisql_internal_funcs.isload = true;

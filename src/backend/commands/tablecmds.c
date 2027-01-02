@@ -22746,10 +22746,12 @@ ComputePartitionAttrs(ParseState *pstate, Relation rel, List *partParams, AttrNu
 				 * as long as there is no change in the partition boundary
 				 * structure.
 				 */
-				if (contain_mutable_functions(expr))
+				if (contain_mutable_functions_for_ddl(expr))
 					ereport(ERROR,
 							(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
-							 errmsg("functions in partition key expression must be marked IMMUTABLE")));
+							 errmsg("functions in partition key expression must be marked IMMUTABLE"),
+							 contain_undeclared_package_functions(expr) ?
+							 errhint("A function of a package or an object type needs DETERMINISTIC in its declaration, not only in the body.") : 0));
 
 				/*
 				 * While it is not exactly *wrong* for a partition expression

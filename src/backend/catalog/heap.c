@@ -3823,7 +3823,9 @@ cookDefault(ParseState *pstate,
 		if (contain_mutable_functions_after_planning((Expr *) expr))
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
-					 errmsg("generation expression is not immutable")));
+					 errmsg("generation expression is not immutable"),
+					 contain_undeclared_package_functions(expr) ?
+					 errhint("A function of a package or an object type needs DETERMINISTIC in its declaration, not only in the body.") : 0));
 
 		/* Check security of expressions for virtual generated column */
 		if (attgenerated == ATTRIBUTE_GENERATED_VIRTUAL)

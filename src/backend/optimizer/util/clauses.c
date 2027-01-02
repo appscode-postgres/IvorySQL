@@ -129,6 +129,7 @@ static bool contain_agg_clause_walker(Node *node, void *context);
 static bool find_window_functions_walker(Node *node, WindowFuncLists *lists);
 static bool contain_subplans_walker(Node *node, void *context);
 static bool contain_mutable_functions_walker(Node *node, void *context);
+static bool contain_undeclared_package_functions_walker(Node *node, void *context);
 static bool xmlexpr_is_immutable(XmlExpr *xexpr);
 static bool contain_volatile_functions_walker(Node *node, void *context);
 static bool contain_volatile_functions_not_nextval_walker(Node *node, void *context);
@@ -457,6 +458,52 @@ contain_mutable_functions(Node *clause)
 	return contain_mutable_functions_walker(clause, NULL);
 }
 
+/*
+ * contain_mutable_functions_for_ddl
+ *	  The same for an expression that becomes part of an object.
+ *
+ * Here a function of a package can be used if it is declared as DETERMINISTIC.
+ * The planner doesn't look at that.
+ *
+ * pg_upgrade keeps objects that were made when this wasn't checked.
+ */
+bool
+contain_mutable_functions_for_ddl(Node *clause)
+{
+	bool		for_ddl = true;
+
+	return contain_mutable_functions_walker(clause, &for_ddl);
+}
+
+/*
+ * contain_undeclared_package_functions
+ *	  Is there a function of a package that isn't declared as DETERMINISTIC?
+ *
+ * This is for a hint after contain_mutable_functions_for_ddl().
+ */
+bool
+contain_undeclared_package_functions(Node *clause)
+{
+	return contain_undeclared_package_functions_walker(clause, NULL);
+}
+
+static bool
+contain_undeclared_package_functions_walker(Node *node, void *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, FuncExpr) &&
+		FUNC_EXPR_FROM_PACKAGE(((FuncExpr *) node)->function_from) &&
+		!subproc_is_deterministic((FuncExpr *) node))
+		return true;
+	if (IsA(node, Query))
+		return query_tree_walker((Query *) node,
+								 contain_undeclared_package_functions_walker,
+								 context, 0);
+	return expression_tree_walker(node, contain_undeclared_package_functions_walker,
+								  context);
+}
+
 static bool
 contain_mutable_functions_checker(Oid func_id, void *context)
 {
@@ -471,6 +518,13 @@ contain_mutable_functions_walker(Node *node, void *context)
 	/* Check for mutable functions in node itself */
 	if (check_functions_in_node(node, contain_mutable_functions_checker,
 								context))
+		return true;
+
+	/* and for those that aren't in pg_proc; the context says if it's for DDL */
+	if (IsA(node, FuncExpr) &&
+		!FUNC_EXPR_FROM_PG_PROC(((FuncExpr *) node)->function_from) &&
+		(context == NULL || !subproc_is_deterministic((FuncExpr *) node)) &&
+		!(context != NULL && IsBinaryUpgrade))
 		return true;
 
 	if (IsA(node, JsonConstructorExpr))
@@ -635,7 +689,7 @@ contain_mutable_functions_after_planning(Expr *expr)
 	expr = expression_planner(expr);
 
 	/* Now we can search for non-immutable functions */
-	return contain_mutable_functions((Node *) expr);
+	return contain_mutable_functions_for_ddl((Node *) expr);
 }
 
 
@@ -851,6 +905,9 @@ contain_volatile_functions_not_nextval_walker(Node *node, void *context)
 {
 	if (node == NULL)
 		return false;
+	if (IsA(node, FuncExpr) &&
+		!FUNC_EXPR_FROM_PG_PROC(((FuncExpr *) node)->function_from))
+		return true;
 	/* Check for volatile functions in node itself */
 	if (check_functions_in_node(node,
 								contain_volatile_functions_not_nextval_checker,
