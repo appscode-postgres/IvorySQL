@@ -559,6 +559,36 @@ query($c, 'COMMIT');
 is(query($other, 'SELECT count(*) FROM t WHERE a > 1000'), 'D:134 SELECT 1 I',
 	'after COMMIT');
 
+# A block returns a cursor in its OUT parameter.  It outlives the transaction only
+# if the block has ended one itself.
+sub cursor_block
+{
+	my ($block) = @_;
+	return message('P',
+		"\0do \$\$ $block \$\$ using :1 inout\0" . pack('nN', 1, 1790 | 0x60000000))
+	  . message('B', "\0\0" . pack('nnNn', 0, 1, 0xffffffff, 0))
+	  . execute('') . sync();
+}
+put($c, cursor_block('BEGIN OPEN :1 FOR SELECT a FROM t WHERE a < 3 ORDER BY a; COMMIT; END;'));
+like(answer($c), qr/^1 2 D:<unnamed portal (\d+)> DO I$/, 'a block returns a cursor and commits');
+my ($name) = query($c, 'SELECT name FROM pg_cursors WHERE is_holdable') =~ /^D:(.*) SELECT 1 I$/;
+is(query($c, qq(FETCH 1 FROM "$name")), 'D:1 FETCH 1 I', 'FETCH in the next transaction');
+is(query($c, qq(FETCH 1 FROM "$name")), 'D:2 FETCH 1 I', 'and in another one');
+is(query($c, qq(CLOSE "$name")), 'CLOSE CURSOR I', 'CLOSE');
+put($c, cursor_block('BEGIN OPEN :1 FOR SELECT a FROM t WHERE a < 3 ORDER BY a; END;'));
+like(answer($c), qr/^1 2 D:<unnamed portal (\d+)> DO I$/, 'a block returns a cursor');
+is(query($c, 'SELECT count(*) FROM pg_cursors WHERE is_holdable'), 'D:0 SELECT 1 I', 'it ends with the transaction');
+
+# The same if the client has begun a transaction block
+query($c, 'BEGIN');
+put($c, cursor_block('BEGIN COMMIT; OPEN :1 FOR SELECT a FROM t WHERE a < 3 ORDER BY a; END;'));
+like(answer($c), qr/^1 2 D:<unnamed portal (\d+)> DO T$/, 'a block commits and returns a cursor');
+($name) = query($c, 'SELECT name FROM pg_cursors WHERE is_holdable') =~ /^D:(.*) SELECT 1 T$/;
+is(query($c, qq(FETCH 1 FROM "$name")), 'D:1 FETCH 1 T', 'FETCH');
+is(query($c, 'COMMIT'), 'COMMIT I', 'COMMIT');
+is(query($c, qq(FETCH 1 FROM "$name")), 'D:2 FETCH 1 I', 'FETCH after COMMIT');
+is(query($c, qq(CLOSE "$name")), 'CLOSE CURSOR I', 'CLOSE after COMMIT');
+
 # --------
 # A routine ends the transaction block of the client
 # --------
