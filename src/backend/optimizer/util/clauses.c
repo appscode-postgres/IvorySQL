@@ -1729,6 +1729,19 @@ contain_leaked_vars_walker(Node *node, void *context)
 			break;
 
 		case T_FuncExpr:
+
+			/*
+			 * check_functions_in_node() leaves out functions of packages,
+			 * object types, WITH clauses and other routines.  Nothing says
+			 * that they are leakproof.
+			 */
+			if (!FUNC_EXPR_FROM_PG_PROC(((FuncExpr *) node)->function_from))
+			{
+				if (contain_var_or_representative(node))
+					return true;
+				break;
+			}
+			pg_fallthrough;
 		case T_OpExpr:
 		case T_DistinctExpr:
 		case T_NullIfExpr:
