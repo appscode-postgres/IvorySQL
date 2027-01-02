@@ -2474,6 +2474,19 @@ CONTEXT:  processing remote data for replication origin "pg_16395" during "INSER
    and statement triggers for <command>INSERT</command>.
   </para>
 
+  <para>
+   In a cluster in Oracle mode, all these processes run in
+   <productname>PostgreSQL</productname> mode.  This doesn't matter for functions and
+   triggers in <application>PL/iSQL</application>.  But if a trigger, constraint,
+   default value, generated column or index on the subscriber calls a function in
+   <acronym>SQL</acronym> or <application>PL/pgSQL</application> that uses Oracle
+   syntax or types, this function needs the clause <literal>SET
+   ivorysql.compatible_mode = oracle</literal>, which <link
+   linkend="sql-alterfunction"><command>ALTER FUNCTION</command></link> can add.
+   Otherwise it raises an error, and replication doesn't go on until this is corrected.
+   See <xref linkend="ivorysql-ora-code-mode"/>.
+  </para>
+
   <sect2 id="logical-replication-snapshot">
     <title>Initial Snapshot</title>
     <para>
