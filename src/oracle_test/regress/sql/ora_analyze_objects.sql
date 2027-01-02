@@ -29,6 +29,7 @@ CREATE VIEW ao_stats AS SELECT tablename AS t, attname AS c, null_frac AS nulls,
   most_common_vals IS NOT NULL AS mcv, histogram_bounds IS NOT NULL AS hist, correlation IS NOT NULL AS corr
   FROM pg_stats WHERE schemaname = 'ao';
 CREATE TABLE ao_tab (id NUMBER, p ao_plain, m ao_map, o ao_order, u ao_outer, l ao_list, v ao_array, n ao_numbers, name VARCHAR2(20));
+ALTER TABLE ao_tab SET (autovacuum_enabled = off);
 INSERT INTO ao_tab SELECT level, ao_plain(MOD(level, 5), 'x'), ao_map(MOD(level, 7), 'y'), ao_order(MOD(level, 9)), ao_outer(ao_plain(level, 'z'), level),
   ao_list(ao_plain(level, 'l')), ao_array(ao_plain(MOD(level, 2), 'v'), NULL), ao_numbers(level, MOD(level, 3)), 'name ' || MOD(level, 10) FROM dual CONNECT BY level <= 100;
 INSERT INTO ao_tab (id) SELECT 100 + level FROM dual CONNECT BY level <= 100;
@@ -44,19 +45,25 @@ CREATE INDEX ao_error ON ao_tab (p);
 CREATE INDEX ao_map_i ON ao_tab (m);
 -- a table of a PostgreSQL row type, a table of objects, and a partitioned table
 CREATE TABLE ao_row (r ao_tab, id NUMBER);
+ALTER TABLE ao_row SET (autovacuum_enabled = off);
 INSERT INTO ao_row SELECT t, t.id FROM ao_tab t;
 CREATE TABLE ao_objects OF ao_plain;
+ALTER TABLE ao_objects SET (autovacuum_enabled = off);
 INSERT INTO ao_objects SELECT ao_plain(level, 'o') FROM dual CONNECT BY level <= 20;
 CREATE TABLE ao_refs (r REF ao_plain, id NUMBER);
+ALTER TABLE ao_refs SET (autovacuum_enabled = off);
 INSERT INTO ao_refs SELECT REF(x), x.a FROM ao_objects x;
 CREATE TABLE ao_part (id NUMBER, p ao_plain) PARTITION BY RANGE (id);
 CREATE TABLE ao_part1 PARTITION OF ao_part FOR VALUES FROM (0) TO (50);
+ALTER TABLE ao_part1 SET (autovacuum_enabled = off);
 CREATE TABLE ao_part2 PARTITION OF ao_part FOR VALUES FROM (50) TO (1000);
+ALTER TABLE ao_part2 SET (autovacuum_enabled = off);
 INSERT INTO ao_part SELECT id, p FROM ao_tab;
 ANALYZE ao_row, ao_objects, ao_refs, ao_part;
 SELECT * FROM ao_stats WHERE t <> 'ao_tab' ORDER BY t, c;
 -- a method that fails: a warning, and all other statistics
 CREATE TABLE ao_fails (id NUMBER, x ao_bad, name VARCHAR2(20));
+ALTER TABLE ao_fails SET (autovacuum_enabled = off);
 INSERT INTO ao_fails SELECT level, ao_bad(level - 1), 'n' || MOD(level, 3) FROM dual CONNECT BY level <= 30;
 ANALYZE ao_fails;
 SELECT * FROM ao_stats WHERE t = 'ao_fails' ORDER BY c;
@@ -90,6 +97,7 @@ GRANT USAGE ON SCHEMA ao TO regress_ao_user;
 GRANT CREATE ON SCHEMA ao TO regress_ao_user;
 REVOKE ALL ON TYPE ao_map FROM PUBLIC;
 CREATE TABLE ao_owned (id NUMBER, m ao_map);
+ALTER TABLE ao_owned SET (autovacuum_enabled = off);
 INSERT INTO ao_owned SELECT id, m FROM ao_tab WHERE id <= 20;
 ALTER TABLE ao_owned OWNER TO regress_ao_user;
 ANALYZE ao_owned;
@@ -101,6 +109,7 @@ CREATE TYPE ao_json AS OBJECT (a NUMBER, j JSON);
 CREATE TYPE ao_json_list AS TABLE OF ao_json;
 /
 CREATE TABLE ao_nothing (x ao_json, l ao_json_list, id NUMBER);
+ALTER TABLE ao_nothing SET (autovacuum_enabled = off);
 INSERT INTO ao_nothing SELECT ao_json(level, '{}'), ao_json_list(ao_json(level, '{}')), level FROM dual CONNECT BY level <= 20;
 ANALYZE ao_nothing;
 SELECT * FROM ao_stats WHERE t = 'ao_nothing' ORDER BY c;
