@@ -931,7 +931,7 @@ parse_ident(PG_FUNCTION_ARGS)
 			 * truncated names by casting our output to name[].
 			 */
 			downname = downcase_identifier(curname, len, false, false);
-			part = cstring_to_text_with_len(downname, len);
+			part = cstring_to_text(downname);
 			astate = accumArrayResult(astate, PointerGetDatum(part), false,
 									  TEXTOID, CurrentMemoryContext);
 			missing_ident = false;

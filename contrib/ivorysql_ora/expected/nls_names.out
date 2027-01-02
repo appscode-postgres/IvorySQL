@@ -1,0 +1,295 @@
+--
+-- Names with letters outside ASCII: without double quotes, upper and lower case
+-- are the same, in all places that read names
+--
+SELECT getdatabaseencoding() <> 'UTF8' AS skip_test \gset
+\if :skip_test
+\quit
+\endif
+SET client_encoding = 'UTF8';
+SET ivorysql.identifier_case_switch = interchange;
+CREATE TABLE Größen (Größe NUMBER, "Straße" NUMBER, ÇİĞ NUMBER, Ёлка VARCHAR2(20), ΟΔΟΣ NUMBER);
+INSERT INTO GRÖßEN (GRÖßE, "Straße", Çİğ, ЁЛКА, οδος) VALUES (1, 2, 3, 'ель', 5);
+SELECT größe, "Straße", çİĞ, ёлка, ΟΔΟς, οδοσ FROM größen;
+ größe | Straße | çİğ | ёлка | οδοσ | οδοσ 
+-------+--------+-----+------+------+------
+ 1     | 2      | 3   | ель  | 5    | 5
+(1 row)
+
+-- sharp s is not SS
+SELECT GRÖSSE FROM größen;
+ERROR:  "grösse": invalid identifier
+LINE 1: SELECT GRÖSSE FROM größen;
+               ^
+-- the upper case of the Turkish dotless i is I, but the dotted I is another letter
+SELECT ÇIĞ FROM größen;
+ERROR:  "çiğ": invalid identifier
+LINE 1: SELECT ÇIĞ FROM größen;
+               ^
+SELECT ışık, IŞIK, işik, "IŞIK" FROM (SELECT 1 AS Işık FROM dual);
+ işik | işik | işik | işik 
+------+------+------+------
+    1 |    1 |    1 |    1
+(1 row)
+
+SELECT İŞIK FROM (SELECT 1 AS Işık FROM dual);
+ERROR:  "İşik": invalid identifier
+LINE 1: SELECT İŞIK FROM (SELECT 1 AS Işık FROM dual);
+               ^
+SELECT "ışık" FROM (SELECT 1 AS "ışık", 2 AS ışık FROM dual);
+ ışık 
+------
+    1
+(1 row)
+
+SELECT parse_ident('Şık.ışık'), DBMS_ASSERT.ENQUOTE_NAME('ışık') FROM dual;
+ parse_ident | enquote_name 
+-------------+--------------
+ {şik,işik}  | "IŞIK"
+(1 row)
+
+-- in double quotes a name has the case of the dictionary
+SELECT "GRÖßE", "Straße" FROM "GRÖßEN";
+ größe | Straße 
+-------+--------
+ 1     | 2
+(1 row)
+
+SELECT "größe" FROM größen;
+ERROR:  "GRÖßE": invalid identifier
+LINE 1: SELECT "größe" FROM größen;
+               ^
+SELECT "Größe" FROM größen;
+ERROR:  "Größe": invalid identifier
+LINE 1: SELECT "Größe" FROM größen;
+               ^
+CREATE TABLE "größe 1" ("ä" NUMBER, "Ä" NUMBER, Ö NUMBER);
+SELECT table_name, column_name FROM user_tab_columns
+  WHERE table_name IN ('GRÖßEN', 'größe 1') ORDER BY length(table_name), column_id;
+ table_name | column_name 
+------------+-------------
+ GRÖßEN     | GRÖßE
+ GRÖßEN     | Straße
+ GRÖßEN     | ÇİĞ
+ GRÖßEN     | ЁЛКА
+ GRÖßEN     | ΟΔΟΣ
+ größe 1    | ä
+ größe 1    | Ä
+ größe 1    | Ö
+(8 rows)
+
+INSERT INTO "größe 1" ("ä", Ä, ö) VALUES (1, 2, 3);
+SELECT "ä", ä, "Ä", "Ö" FROM "größe 1";
+ Ä | ä | ä | ö 
+---+---+---+---
+ 1 | 2 | 2 | 3
+(1 row)
+
+DROP TABLE "größe 1";
+-- the other settings for names in double quotes
+SET ivorysql.identifier_case_switch = lowercase;
+SELECT "GRÖßE", "größe", GRÖßE FROM "GRÖßEN";
+ größe | größe | größe 
+-------+-------+-------
+ 1     | 1     | 1
+(1 row)
+
+SELECT "GRößE" FROM größen;
+ERROR:  "GRößE": invalid identifier
+LINE 1: SELECT "GRößE" FROM größen;
+               ^
+SET ivorysql.identifier_case_switch = normal;
+SELECT "größe", GRÖßE FROM "größen";
+ größe | größe 
+-------+-------
+ 1     | 1
+(1 row)
+
+SELECT "GRÖßE" FROM "größen";
+ERROR:  "GRÖßE": invalid identifier
+LINE 1: SELECT "GRÖßE" FROM "größen";
+               ^
+SET ivorysql.identifier_case_switch = interchange;
+-- names in strings
+SELECT 'GRÖßEN'::regclass = '"GRÖßEN"'::regclass AS same;
+ same 
+------
+ t
+(1 row)
+
+SELECT parse_ident('Scott.GRÖßE');
+  parse_ident  
+---------------
+ {scott,größe}
+(1 row)
+
+SELECT DBMS_ASSERT.ENQUOTE_NAME('größe') FROM dual;
+ enquote_name 
+--------------
+ "GRÖßE"
+(1 row)
+
+SELECT DBMS_ASSERT.SQL_OBJECT_NAME('größen') FROM dual;
+ sql_object_name 
+-----------------
+ größen
+(1 row)
+
+CREATE SCHEMA ÜBER;
+ALTER SESSION SET CURRENT_SCHEMA = über;
+SELECT current_schema;
+ current_schema 
+----------------
+ über
+(1 row)
+
+SET search_path = Über, public;
+SELECT current_schema;
+ current_schema 
+----------------
+ über
+(1 row)
+
+-- PL/iSQL
+CREATE OR REPLACE FUNCTION zähle(Länge IN größen.GRÖßE%TYPE) RETURN NUMBER IS
+  Zähler größen%ROWTYPE;
+  n NUMBER;
+BEGIN
+  SELECT * INTO ZÄHLER FROM GRÖßEN;
+  EXECUTE IMMEDIATE 'SELECT GRÖßE + :Länge FROM Größen' INTO n USING LÄNGE;
+  RETURN n + zähler.GRÖßE;
+END ZÄHLE;
+/
+NOTICE:  type reference größen.größe%TYPE converted to number
+SELECT ZÄHLE(10), zähle(LÄNGE => 20) FROM dual;
+ zähle | zähle 
+-------+-------
+ 12    | 22
+(1 row)
+
+CREATE OR REPLACE PACKAGE Übung IS
+  GRÖßE NUMBER := 7;
+  PROCEDURE Öffne(Tür OUT NUMBER);
+END ÜBUNG;
+/
+CREATE OR REPLACE PACKAGE BODY ÜBUNG IS
+  PROCEDURE ÖFFNE(TÜR OUT NUMBER) IS
+  BEGIN
+    tür := größe;
+  END öffne;
+END übung;
+/
+DECLARE
+  x NUMBER;
+BEGIN
+  übung.öffne(TÜR => x);
+  RAISE INFO '%', x;
+  FOR r IN (SELECT größe AS Höhe FROM größen) LOOP
+    RAISE INFO '%', r.HÖHE;
+  END LOOP;
+END;
+/
+INFO:  7
+INFO:  1
+CREATE OR REPLACE TRIGGER Prüfe BEFORE UPDATE ON größen FOR EACH ROW
+DECLARE
+  col VARCHAR2(20) := 'größe';
+BEGIN
+  IF UPDATING('größe') AND UPDATING('GRÖßE') AND UPDATING(col) AND NOT UPDATING('Straße') THEN
+    :NEW.GRÖßE := :old.größe + 100;
+  END IF;
+END;
+/
+UPDATE größen SET GRÖßE = 0;
+SELECT größe FROM größen;
+ größe 
+-------
+ 101
+(1 row)
+
+SELECT * FROM (SELECT größe, 'x' AS art FROM größen) PIVOT (MAX(GRÖßE) AS Größte FOR ART IN ('x' AS Äx));
+ äx_größte 
+-----------
+ 101
+(1 row)
+
+-- a transaction that has failed
+BEGIN;
+SELECT GRÖSSE FROM größen;
+ERROR:  "grösse": invalid identifier
+LINE 1: SELECT GRÖSSE FROM größen;
+               ^
+SELECT GRÖßE FROM größen;
+ERROR:  current transaction is aborted, commands ignored until end of transaction block
+ROLLBACK;
+-- a long name is cut at the end of a character
+CREATE TABLE ÄÖÜÄÖÜÄÖÜÄÖÜÄÖÜÄÖÜÄÖÜÄÖÜÄÖÜÄÖÜÄÖÜÄÖÜ (a NUMBER);
+NOTICE:  identifier "äöüäöüäöüäöüäöüäöüäöüäöüäöüäöüäöüäöü" will be truncated to "äöüäöüäöüäöüäöüäöüäöüäöüäöüäöüä"
+SELECT count(*) FROM äöüäöüäöüäöüäöüäöüäöüäöüäöüäöüäöü;
+NOTICE:  identifier "äöüäöüäöüäöüäöüäöüäöüäöüäöüäöüäöü" will be truncated to "äöüäöüäöüäöüäöüäöüäöüäöüäöüäöüä"
+ count 
+-------
+     0
+(1 row)
+
+DROP TABLE äöüäöüäöüäöüäöüäöüäöüäöüäöüäöüäöüäöü;
+NOTICE:  identifier "äöüäöüäöüäöüäöüäöüäöüäöüäöüäöüäöüäöü" will be truncated to "äöüäöüäöüäöüäöüäöüäöüäöüäöüäöüä"
+-- psql
+\dt GRÖß*
+          List of tables
+ Schema |  Name  | Type  | Owner  
+--------+--------+-------+--------
+ public | größen | table | ubuntu
+(1 row)
+
+\dt "größen"
+          List of tables
+ Schema |  Name  | Type  | Owner  
+--------+--------+-------+--------
+ public | größen | table | ubuntu
+(1 row)
+
+\d größen
+                 Table "public.größen"
+ Column |     Type     | Collation | Nullable | Default 
+--------+--------------+-----------+----------+---------
+ größe  | number       |           |          | 
+ Straße | number       |           |          | 
+ çİğ    | number       |           |          | 
+ ёлка   | varchar2(20) |           |          | 
+ οδοσ   | number       |           |          | 
+Triggers:
+    "PRÜFE" BEFORE UPDATE ON "GRÖßEN" FOR EACH ROW BEGIN ... END
+
+\sf ZÄHLE
+CREATE OR REPLACE FUNCTION "ÜBER"."ZÄHLE"("LÄNGE" "GRÖßEN"."GRÖßE"%TYPE)
+ RETURN number
+ AUTHID DEFINER
+IS 
+Zähler größen%ROWTYPE;
+  n NUMBER;
+BEGIN
+  SELECT * INTO ZÄHLER FROM GRÖßEN;
+  EXECUTE IMMEDIATE 'SELECT GRÖßE + :Länge FROM Größen' INTO n USING LÄNGE;
+  RETURN n + zähler.GRÖßE;
+END ZÄHLE;
+-- PostgreSQL mode is as it was
+SET ivorysql.compatible_mode = pg;
+SELECT GRÖßE FROM größen;
+ERROR:  column "grÖße" does not exist
+LINE 1: SELECT GRÖßE FROM größen;
+               ^
+HINT:  Perhaps you meant to reference the column "größen.größe".
+SELECT größe FROM größen;
+ größe 
+-------
+ 101
+(1 row)
+
+SET ivorysql.compatible_mode = oracle;
+RESET search_path;
+DROP TABLE größen;
+DROP FUNCTION über.zähle(NUMBER);
+DROP PACKAGE über.übung;
+DROP SCHEMA über;
+RESET ivorysql.identifier_case_switch;
