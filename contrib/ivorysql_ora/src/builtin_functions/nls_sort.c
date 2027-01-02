@@ -65,7 +65,9 @@ PG_FUNCTION_INFO_V1(ora_sort_sortsupport);
 PG_FUNCTION_INFO_V1(ora_sort_char_sortsupport);
 PG_FUNCTION_INFO_V1(ora_nlssort);
 PG_FUNCTION_INFO_V1(ora_nlssort_support);
-PG_FUNCTION_INFO_V1(ora_check_nls_case);
+PG_FUNCTION_INFO_V1(ora_nls_upper);
+PG_FUNCTION_INFO_V1(ora_nls_lower);
+PG_FUNCTION_INFO_V1(ora_nls_initcap);
 
 /* Bytes of the two parts of a key; between them is a zero byte */
 #define MAX_WEIGHTS			1998
@@ -841,17 +843,99 @@ ora_nlssort_support(PG_FUNCTION_ARGS)
 }
 
 /*
- * The argument nlsparam of NLS_UPPER, NLS_LOWER and NLS_INITCAP only matters
- * for the extended sorts, such as XGERMAN, which have special cases.
+ * NLS_UPPER, NLS_LOWER and NLS_INITCAP with the sort in the second argument.  Some
+ * extended sorts have rules of their own:
+ *
+ * ß is SS in capital letters in the sorts where it is the same as ss.  In XTURKISH
+ * and XAZERBAIJANI, i and İ belong together, and ı and I.  In XDUTCH, ij at the
+ * start of a word gets two capital letters.
+ *
+ * In these sorts, the other letters follow Unicode, and not the locale of the
+ * database, where C only knows those of ASCII.
  */
-Datum
-ora_check_nls_case(PG_FUNCTION_ARGS)
-{
-	char	   *sort = parse_nls_sort(PG_GETARG_TEXT_PP(1));
+typedef char *(*CaseFunction) (const char *buff, size_t nbytes, Oid collid);
 
-	if (pg_toupper((unsigned char) sort[0]) == 'X')
+static Datum
+nls_case(FunctionCallInfo fcinfo, CaseFunction function)
+{
+	text	   *arg = PG_GETARG_TEXT_PP(0);
+	char	   *name = parse_nls_sort(PG_GETARG_TEXT_PP(1));
+	OraSort		sort = ORA_SORT_BINARY;
+	bool		has_sharp_s;
+	bool		is_turkish;
+	StringInfoData buf;
+	char	   *str;
+	char	   *p;
+	bool		in_word = false;
+
+	if (ora_find_sort(name, &sort) == NULL && pg_toupper((unsigned char) name[0]) == 'X')
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("the sort \"%s\" is not supported", sort)));
-	PG_RETURN_DATUM(PG_GETARG_DATUM(0));
+				 errmsg("the sort \"%s\" is not supported", name)));
+	if (!ora_sort_has_case_rules(sort))
+		PG_RETURN_TEXT_P(cstring_to_text(function(VARDATA_ANY(arg), VARSIZE_ANY_EXHDR(arg),
+												  PG_GET_COLLATION())));
+	if (!ora_sort_supported())
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("sorts other than BINARY are not supported with the encoding %s",
+						GetDatabaseEncodingName())));
+	sort = ORA_SORT_NUMBER(sort);
+	has_sharp_s = sort >= ORA_SORT_FIRST_SHARP_S && sort <= ORA_SORT_LAST_SHARP_S;
+	is_turkish = sort == ORA_SORT_XTURKISH || sort == ORA_SORT_XAZERBAIJANI;
+
+	str = text_to_cstring(arg);
+	str = pg_server_to_any(str, strlen(str), PG_UTF8);
+	initStringInfo(&buf);
+	for (p = str; *p; p += pg_utf_mblen((unsigned char *) p))
+	{
+		char32_t	c = utf8_to_unicode((unsigned char *) p);
+		bool		upper = function == str_toupper || (function == str_initcap && !in_word);
+		unsigned char utf8[5] = {0};
+
+		in_word = pg_u_isalnum(c, false);
+		if (upper && is_turkish && c == 'i')
+			c = 0x0130;
+		else if (!upper && is_turkish && c == 'I')
+			c = 0x0131;
+		else if (!upper && c == 0x0130)
+			c = 'i';
+		else if (function == str_toupper && has_sharp_s && c == 0x00DF)
+		{
+			appendStringInfoString(&buf, "SS");
+			continue;
+		}
+		else if (function == str_initcap && upper && sort == ORA_SORT_XDUTCH &&
+				 (c == 'i' || c == 'I') && (p[1] == 'j' || p[1] == 'J'))
+		{
+			appendStringInfoString(&buf, "IJ");
+			p++;
+			continue;
+		}
+		else if (upper)
+			c = function == str_initcap ? unicode_titlecase_simple(c) : unicode_uppercase_simple(c);
+		else
+			c = unicode_lowercase_simple(c);
+		unicode_to_utf8(c, utf8);
+		appendStringInfoString(&buf, (char *) utf8);
+	}
+	PG_RETURN_TEXT_P(cstring_to_text(pg_any_to_server(buf.data, buf.len, PG_UTF8)));
+}
+
+Datum
+ora_nls_upper(PG_FUNCTION_ARGS)
+{
+	return nls_case(fcinfo, str_toupper);
+}
+
+Datum
+ora_nls_lower(PG_FUNCTION_ARGS)
+{
+	return nls_case(fcinfo, str_tolower);
+}
+
+Datum
+ora_nls_initcap(PG_FUNCTION_ARGS)
+{
+	return nls_case(fcinfo, str_initcap);
 }

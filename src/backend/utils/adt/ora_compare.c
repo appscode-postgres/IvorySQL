@@ -90,6 +90,15 @@ ora_sort_is_exact(OraSort sort)
 		!(sort >= ORA_SORT_FIRST_SHARP_S && sort <= ORA_SORT_LAST_SHARP_S);
 }
 
+/* Do NLS_UPPER, NLS_LOWER and NLS_INITCAP have rules of their own in this sort? */
+bool
+ora_sort_has_case_rules(OraSort sort)
+{
+	sort = ORA_SORT_NUMBER(sort);
+	return sort == ORA_SORT_XDUTCH || sort == ORA_SORT_XAZERBAIJANI ||
+		(sort >= ORA_SORT_FIRST_SHARP_S && sort <= ORA_SORT_LAST_SHARP_S);
+}
+
 /* Strings, also LOBs, unless they have another collation */
 static bool
 is_string(Node *expr)

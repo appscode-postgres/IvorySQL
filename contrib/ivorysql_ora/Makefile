@@ -150,6 +150,7 @@ ORA_REGRESS = \
 	nls_sort_languages \
 	nls_sort_multilingual \
 	nls_sort_ideographs \
+	nls_case_rules \
 	ora_character_datatype_functions \
 	ora_regexp_like \
 	ora_regexp_instr \

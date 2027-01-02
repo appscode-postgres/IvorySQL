@@ -85,6 +85,9 @@ typedef enum OraComp
 
 #define ORA_SORT_BINARY	0
 #define ORA_SORT_BENGALI 55
+#define ORA_SORT_XDUTCH 25
+#define ORA_SORT_XAZERBAIJANI 44
+#define ORA_SORT_XTURKISH 70
 /* These treat ß as ss, and have all numbers in between */
 #define ORA_SORT_FIRST_SHARP_S	57
 #define ORA_SORT_LAST_SHARP_S	70
@@ -359,6 +362,7 @@ typedef struct OraCompareContext
 } OraCompareContext;
 
 extern bool ora_sort_is_exact(OraSort sort);
+extern bool ora_sort_has_case_rules(OraSort sort);
 extern Node *ora_compare_expr(Node *node, OraCompareContext *context);
 pg_noreturn extern void ora_old_extension(void);
 

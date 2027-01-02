@@ -2170,34 +2170,29 @@ CREATE FUNCTION sys._ora_greatest(strings pg_catalog.text[], largest pg_catalog.
 AS 'MODULE_PATHNAME', 'ora_sort_greatest'
 LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
-CREATE FUNCTION sys.ora_check_nls_case(pg_catalog.text, nlsparam pg_catalog.text)
-RETURNS pg_catalog.text
-AS 'MODULE_PATHNAME', 'ora_check_nls_case'
-LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
-
 CREATE FUNCTION sys.nls_upper(pg_catalog.text) RETURNS pg_catalog.text
 LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
 RETURN pg_catalog.upper($1);
 
 CREATE FUNCTION sys.nls_upper(pg_catalog.text, pg_catalog.text) RETURNS pg_catalog.text
-LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
-RETURN pg_catalog.upper(sys.ora_check_nls_case($1, $2));
+AS 'MODULE_PATHNAME', 'ora_nls_upper'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 CREATE FUNCTION sys.nls_lower(pg_catalog.text) RETURNS pg_catalog.text
 LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
 RETURN pg_catalog.lower($1);
 
 CREATE FUNCTION sys.nls_lower(pg_catalog.text, pg_catalog.text) RETURNS pg_catalog.text
-LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
-RETURN pg_catalog.lower(sys.ora_check_nls_case($1, $2));
+AS 'MODULE_PATHNAME', 'ora_nls_lower'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 CREATE FUNCTION sys.nls_initcap(pg_catalog.text) RETURNS pg_catalog.text
 LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
 RETURN pg_catalog.initcap($1);
 
 CREATE FUNCTION sys.nls_initcap(pg_catalog.text, pg_catalog.text) RETURNS pg_catalog.text
-LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE
-RETURN pg_catalog.initcap(sys.ora_check_nls_case($1, $2));
+AS 'MODULE_PATHNAME', 'ora_nls_initcap'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 CREATE FUNCTION sys.length2(pg_catalog.text) RETURNS pg_catalog.int4
 AS 'MODULE_PATHNAME', 'ora_length2'

@@ -1,0 +1,236 @@
+--
+-- NLS_UPPER, NLS_LOWER and NLS_INITCAP with the rules of extended sorts
+--
+SELECT NLS_UPPER('große') AS plain, NLS_UPPER('große', 'NLS_SORT = XGerman') AS xgerman,
+  NLS_UPPER('große', 'NLS_SORT = German') AS german, NLS_UPPER('GROßE Maß', 'NLS_SORT=XSWISS_CI') AS swiss,
+  NLS_LOWER('GROSSE', 'NLS_SORT=XGERMAN') AS lower, NLS_INITCAP('große STRAßE', 'NLS_SORT=XGERMAN') AS initcap FROM dual;
+ plain | xgerman | german |    swiss    | lower  |   initcap    
+-------+---------+--------+-------------+--------+--------------
+ GROßE | GROSSE  | GROßE  | GROSSE MASS | grosse | Große Straße
+(1 row)
+
+SELECT NLS_INITCAP('ijsland') AS plain, NLS_INITCAP('ijsland', 'NLS_SORT = XDutch') AS xdutch,
+  NLS_INITCAP('DIJK IJZER vrijheid ij i j', 'NLS_SORT=XDUTCH') AS words, NLS_INITCAP('ijsland', 'NLS_SORT=DUTCH') AS dutch,
+  NLS_UPPER('ijsland', 'NLS_SORT=XDUTCH') AS upper, NLS_LOWER('IJsland', 'NLS_SORT=XDUTCH') AS lower FROM dual;
+  plain  | xdutch  |           words            |  dutch  |  upper  |  lower  
+---------+---------+----------------------------+---------+---------+---------
+ Ijsland | IJsland | Dijk IJzer Vrijheid IJ I J | Ijsland | IJSLAND | ijsland
+(1 row)
+
+SELECT NLS_UPPER('istanbul ılık', 'NLS_SORT=XTURKISH') AS upper, NLS_LOWER('ISPARTA İZMİR', 'NLS_SORT=XTURKISH') AS lower,
+  NLS_INITCAP('istanbul ISPARTA İZMİR ılık (iki) 1i', 'NLS_SORT=XTURKISH') AS initcap FROM dual;
+     upper     |     lower     |               initcap                
+---------------+---------------+--------------------------------------
+ İSTANBUL ILIK | ısparta izmir | İstanbul Isparta İzmir Ilık (İki) 1i
+(1 row)
+
+SELECT NLS_UPPER('istanbul ß', 'NLS_SORT=TURKISH') AS turkish, NLS_UPPER('istanbul ß', 'NLS_SORT=XTURKISH') AS xturkish,
+  NLS_UPPER('istanbul ß', 'NLS_SORT=XAZERBAIJANI') AS xazerbaijani FROM dual;
+  turkish   |  xturkish   | xazerbaijani 
+------------+-------------+--------------
+ ISTANBUL ß | İSTANBUL SS | İSTANBUL ß
+(1 row)
+
+-- the letters with an accent don't depend on the locale of the database
+SELECT NLS_UPPER('été àß ǆ ω', 'NLS_SORT=XGERMAN') AS upper, NLS_LOWER('ÉTÉ ÀẞǄ Ω', 'NLS_SORT=XGERMAN') AS lower, NLS_INITCAP('éTÉ àß ǆ ωΩ ßa', 'NLS_SORT=XGERMAN') AS initcap FROM dual;
+    upper    |   lower   |    initcap     
+-------------+-----------+----------------
+ ÉTÉ ÀSS Ǆ Ω | été àßǆ ω | Été Àß ǅ Ωω ßa
+(1 row)
+
+-- the other sorts have none
+SELECT NLS_UPPER('straße ij i', 'NLS_SORT=XSPANISH') AS a, NLS_UPPER('straße ij i', 'NLS_SORT=BINARY_CI') AS b, NLS_UPPER('straße ij i', 'NLS_SORT=GENERIC_M') AS c FROM dual;
+      a      |      b      |      c      
+-------------+-------------+-------------
+ STRAßE IJ I | STRAßE IJ I | STRAßE IJ I
+(1 row)
+
+SELECT x.name FROM v$nls_valid_values v, LATERAL (SELECT v.value::text AS name) x
+  WHERE v.parameter = 'SORT' AND NLS_UPPER('ß', 'NLS_SORT=' || v.value) <> NLS_UPPER('ß') ORDER BY x.name COLLATE pg_catalog."C";
+       name        
+-------------------
+ XCATALAN
+ XCATALAN_AI
+ XCATALAN_CI
+ XCROATIAN
+ XCROATIAN_AI
+ XCROATIAN_CI
+ XCZECH
+ XCZECH_AI
+ XCZECH_CI
+ XDANISH
+ XDANISH_AI
+ XDANISH_CI
+ XGERMAN
+ XGERMAN_AI
+ XGERMAN_CI
+ XGERMAN_DIN
+ XGERMAN_DIN_AI
+ XGERMAN_DIN_CI
+ XGERMAN_DIN_S
+ XGERMAN_DIN_S_AI
+ XGERMAN_DIN_S_CI
+ XGERMAN_S
+ XGERMAN_S_AI
+ XGERMAN_S_CI
+ XHUNGARIAN
+ XHUNGARIAN_AI
+ XHUNGARIAN_CI
+ XSLOVAK
+ XSLOVAK_AI
+ XSLOVAK_CI
+ XSLOVENIAN
+ XSLOVENIAN_AI
+ XSLOVENIAN_CI
+ XSWISS
+ XSWISS_AI
+ XSWISS_CI
+ XTURKISH
+ XTURKISH_AI
+ XTURKISH_CI
+ XWEST_EUROPEAN
+ XWEST_EUROPEAN_AI
+ XWEST_EUROPEAN_CI
+(42 rows)
+
+SELECT NLS_UPPER('a', 'NLS_SORT=XKLINGON') FROM dual;
+ERROR:  the sort "XKLINGON" is not supported
+SELECT NLS_UPPER('a', 'XGERMAN') FROM dual;
+ERROR:  ORA-12702: invalid NLS parameter string used in SQL function
+SELECT NLS_UPPER(NULL, 'NLS_SORT=XGERMAN') AS n, NLS_UPPER('', 'NLS_SORT=XGERMAN') AS e, NLS_UPPER('ß', NULL) AS p FROM dual;
+ n | e | p 
+---+---+---
+   |   | 
+(1 row)
+
+-- without the argument, the sort of the session decides
+CREATE TABLE regress_case (id int, w varchar2(20), c clob);
+INSERT INTO regress_case VALUES (1, 'GROSSE', 'ß');
+INSERT INTO regress_case VALUES (2, 'Große', 'ijs');
+INSERT INTO regress_case VALUES (3, 'große', 'ii');
+CREATE INDEX regress_case_1 ON regress_case (NLS_UPPER(w));
+CREATE INDEX regress_case_2 ON regress_case (NLS_UPPER(w, 'NLS_SORT = XGERMAN'));
+CREATE FUNCTION regress_upper(w varchar2) RETURN varchar2 IS
+BEGIN
+  RETURN NLS_UPPER(w) || ' ' || NLS_INITCAP(w);
+END;
+/
+CREATE VIEW regress_case_v AS SELECT id, NLS_UPPER(w) AS u FROM regress_case;
+CREATE PROCEDURE regress_case_p IS
+  n number;
+BEGIN
+  SELECT COUNT(*) INTO n FROM regress_case WHERE NLS_UPPER(w) = 'GROSSE';
+  RAISE NOTICE '% rows', n;
+END;
+/
+CALL regress_case_p();
+NOTICE:  1 rows
+SELECT regress_upper('ß ij i') FROM dual;
+ regress_upper 
+---------------
+ ß IJ I ß Ij I
+(1 row)
+
+ALTER SESSION SET NLS_SORT = XGERMAN;
+CALL regress_case_p();
+NOTICE:  3 rows
+SELECT regress_upper('ß ij i') FROM dual;
+ regress_upper  
+----------------
+ SS IJ I ß Ij I
+(1 row)
+
+SELECT * FROM regress_case_v ORDER BY id;
+ id |   u    
+----+--------
+ 1  | GROSSE
+ 2  | GROSSE
+ 3  | GROSSE
+(3 rows)
+
+SELECT id, NLS_UPPER(c) AS u FROM regress_case ORDER BY id;
+ id |  u  
+----+-----
+ 1  | SS
+ 2  | IJS
+ 3  | II
+(3 rows)
+
+SELECT NLS_UPPER('ß') || UPPER('ß') AS both FROM dual;
+ both 
+------
+ SSß
+(1 row)
+
+SET enable_seqscan = off;
+EXPLAIN (COSTS OFF) SELECT id FROM regress_case WHERE NLS_UPPER(w, 'NLS_SORT = XGERMAN') = 'GROSSE';
+                                    QUERY PLAN                                     
+-----------------------------------------------------------------------------------
+ Index Scan using regress_case_2 on regress_case
+   Index Cond: (nls_upper((w)::text, 'NLS_SORT = XGERMAN'::text) = 'GROSSE'::text)
+(2 rows)
+
+SELECT id FROM regress_case WHERE NLS_UPPER(w, 'NLS_SORT = XGERMAN') = 'GROSSE' ORDER BY id;
+ id 
+----
+ 1
+ 2
+ 3
+(3 rows)
+
+RESET enable_seqscan;
+ALTER SESSION SET NLS_SORT = XDUTCH;
+SELECT regress_upper('ß ij i') FROM dual;
+ regress_upper 
+---------------
+ ß IJ I ß IJ I
+(1 row)
+
+ALTER SESSION SET NLS_SORT = XTURKISH_AI;
+SELECT regress_upper('ß ij i') FROM dual;
+ regress_upper  
+----------------
+ SS İJ İ ß İj İ
+(1 row)
+
+ALTER SESSION SET NLS_SORT = GERMAN;
+SELECT regress_upper('ß ij i') FROM dual;
+ regress_upper 
+---------------
+ ß IJ I ß Ij I
+(1 row)
+
+ALTER SESSION SET NLS_SORT = XGERMAN;
+SELECT pg_get_indexdef('regress_case_1'::regclass) AS without, pg_get_indexdef('regress_case_2'::regclass) AS with_sort FROM dual;
+                                        without                                        |                                                     with_sort                                                     
+---------------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------------------------------
+ CREATE INDEX regress_case_1 ON public.regress_case USING btree (nls_upper((w)::text)) | CREATE INDEX regress_case_2 ON public.regress_case USING btree (nls_upper((w)::text, 'NLS_SORT = XGERMAN'::text))
+(1 row)
+
+SELECT pg_get_viewdef('regress_case_v'::regclass) AS definition FROM dual;
+          definition           
+-------------------------------
+  SELECT id,                  +
+     nls_upper((w)::text) AS u+
+    FROM regress_case;
+(1 row)
+
+-- but not about the rows that a policy lets through
+CREATE ROLE regress_case_user;
+GRANT SELECT ON regress_case TO regress_case_user;
+ALTER TABLE regress_case ENABLE ROW LEVEL SECURITY;
+CREATE POLICY regress_case_policy ON regress_case USING (NLS_UPPER(w) = 'GROSSE');
+SET ROLE regress_case_user;
+SELECT id, NLS_UPPER(w) AS u FROM regress_case ORDER BY id;
+ id |   u    
+----+--------
+ 1  | GROSSE
+(1 row)
+
+RESET ROLE;
+RESET NLS_SORT;
+DROP PROCEDURE regress_case_p;
+DROP VIEW regress_case_v;
+DROP FUNCTION regress_upper;
+DROP TABLE regress_case;
+DROP ROLE regress_case_user;

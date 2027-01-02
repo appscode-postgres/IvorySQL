@@ -5119,8 +5119,43 @@ VALIDATE_CONVERSION(s AS NUMBER)                         -- 1 or 0
      <productname>Oracle</productname>.  Without a second argument it uses
      <literal>NLS_SORT</literal> of the session in a query, but
      <literal>BINARY</literal> in the definition of an index.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
      <function>NLS_UPPER</function>, <function>NLS_LOWER</function> and
-     <function>NLS_INITCAP</function> use the collation of the database.
+     <function>NLS_INITCAP</function> use the collation of the database, and these
+     rules of the sort in the second argument, or in <literal>NLS_SORT</literal> of
+     the session:
+     <itemizedlist>
+      <listitem>
+       <para>
+        In the sorts where <literal>&szlig;</literal> is like
+        <literal>ss</literal>, such as <literal>XGERMAN</literal>, it is
+        <literal>SS</literal> in capital letters:
+        <literal>NLS_UPPER('gro&szlig;e', 'NLS_SORT=XGERMAN')</literal> is
+        <literal>GROSSE</literal>.  A <literal>&szlig;</literal> at the start of a
+        word stays as it is in <function>NLS_INITCAP</function>.
+       </para>
+      </listitem>
+      <listitem>
+       <para>
+        In <literal>XTURKISH</literal> and <literal>XAZERBAIJANI</literal>, the
+        capital letter of <literal>i</literal> is <literal>&#x130;</literal>, and
+        the small letter of <literal>I</literal> is <literal>&#x131;</literal>.
+       </para>
+      </listitem>
+      <listitem>
+       <para>
+        In <literal>XDUTCH</literal>, <function>NLS_INITCAP</function> writes
+        <literal>ij</literal> at the start of a word as <literal>IJ</literal>.
+       </para>
+      </listitem>
+     </itemizedlist>
+     In these sorts, the other letters follow Unicode, and not the locale of the
+     database.  The other sorts have no rules of their own.  An index, a generated column and
+     the policies for the rows of a table don't depend on the session: there the
+     functions with one argument use none of these rules.
     </para>
    </listitem>
    <listitem>

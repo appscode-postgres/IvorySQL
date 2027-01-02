@@ -52,6 +52,7 @@
 #include "nodes/nodeFuncs.h"
 #include "optimizer/optimizer.h"
 #include "parser/parse_coerce.h"
+#include "parser/parse_func.h"
 #include "replication/logicalworker.h"
 #include "replication/walsender.h"
 #include "utils/acl.h"
@@ -102,6 +103,7 @@ static bool session_valid = false;
 #define NLS_NUMBER			0x02	/* number with a format */
 #define NLS_DATE			0x04	/* date or timestamp */
 #define NLS_ORDER			0x08	/* order of strings */
+#define NLS_CASE			0x20	/* capital and small letters */
 #define NLS_COMPARE			0x10	/* comparisons of strings */
 
 static int	session_changes = 0;
@@ -792,6 +794,8 @@ session_settings(void)
 			(void) ora_find_sort(nls_sort, &session_sort);
 		if (session_sort != ORA_SORT_BINARY)
 			session_changes |= NLS_ORDER;
+		if (ora_sort_has_case_rules(session_sort))
+			session_changes |= NLS_CASE;
 		if (session_sort != ORA_SORT_BINARY && nls_comp == ORA_COMP_LINGUISTIC)
 			session_changes |= NLS_COMPARE;
 		session_valid = true;
@@ -1719,6 +1723,11 @@ function_kind(Form_pg_proc proc)
 		proc->oid == F_ORA_FLOAT8_TO_TEXT)
 		return NLS_PLAIN_NUMBER;
 
+	if (proc->pronamespace == PG_SYS_NAMESPACE && proc->pronargs == 1 &&
+		(strcmp(name, "nls_upper") == 0 || strcmp(name, "nls_lower") == 0 ||
+		 strcmp(name, "nls_initcap") == 0))
+		return NLS_CASE;
+
 	/* Those in SQL call one of the others */
 	if (proc->pronamespace != PG_SYS_NAMESPACE ||
 		proc->prolang != ClanguageId || proc->pronargs == 0)
@@ -1754,6 +1763,23 @@ type_kind(Oid type)
 {
 	return is_number_type(type) ? NLS_PLAIN_NUMBER :
 		ora_nls_converts(type) ? NLS_DATE : 0;
+}
+
+/* Give NLS_UPPER, NLS_LOWER and NLS_INITCAP with one argument the sort */
+static Node *
+use_case_rules(FuncExpr *expr)
+{
+	static const Oid argtypes[] = {TEXTOID, TEXTOID};
+	char	   *name = get_func_name(expr->funcid);
+	Oid			funcid = LookupFuncName(list_make2(makeString("sys"), makeString(name)),
+										lengthof(argtypes), argtypes, false);
+
+	expr->funcid = funcid;
+	expr->args = lappend(expr->args,
+						 makeConst(TEXTOID, -1, DEFAULT_COLLATION_OID, -1,
+								   CStringGetTextDatum(psprintf("NLS_SORT=%s", nls_sort)),
+								   false, false));
+	return (Node *) expr;
 }
 
 static Node *apply_mutator(Node *node, void *context);
@@ -1919,6 +1945,8 @@ apply_mutator(Node *node, void *context)
 
 			return key ? key : (Node *) result;
 		}
+		if (replace && kind == NLS_CASE)
+			return compare->fixed ? (Node *) result : use_case_rules(result);
 		if (replace)
 			return (Node *) make_nls_call(result->funcid, result->funcresulttype,
 										  result->funcformat, result->funccollid,
