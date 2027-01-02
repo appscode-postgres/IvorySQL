@@ -890,6 +890,14 @@ plisql_check_subprocfunc_properties(PLiSQL_subproc_function * subprocfunc,
 				elog(ERROR, "wrong type of function proper:%d", proper->proper_type);
 				break;
 		}
+		/*
+		 * Callers only see the declaration.  The body may not be loaded, so
+		 * DETERMINISTIC there says nothing if the declaration lacks it.
+		 */
+		if (proper->proper_type == FUNC_PROPER_DETERMINISTIC &&
+			!isdeclare && subprocfunc->has_declare)
+			continue;
+
 		/* Merge into destination properties */
 		foreach(dlc, subprocfunc->properties)
 		{

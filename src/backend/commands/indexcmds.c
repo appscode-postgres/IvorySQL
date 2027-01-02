@@ -1956,7 +1956,9 @@ CheckPredicate(Expr *predicate)
 	if (contain_mutable_functions_after_planning(predicate))
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
-				 errmsg("functions in index predicate must be marked IMMUTABLE")));
+				 errmsg("functions in index predicate must be marked IMMUTABLE"),
+				 contain_undeclared_package_functions((Node *) predicate) ?
+				 errhint("A function of a package or an object type needs DETERMINISTIC in its declaration, not only in the body.") : 0));
 }
 
 /*
@@ -2123,6 +2125,8 @@ ComputeIndexAttrs(ParseState *pstate,
 					ereport(ERROR,
 							(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
 							 errmsg("functions in index expression must be marked IMMUTABLE"),
+							 contain_undeclared_package_functions(expr) ?
+							 errhint("A function of a package or an object type needs DETERMINISTIC in its declaration, not only in the body.") : 0,
 							 parser_errposition(pstate, attribute->location)));
 			}
 		}
