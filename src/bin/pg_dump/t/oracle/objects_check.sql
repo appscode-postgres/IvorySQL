@@ -18,7 +18,7 @@ SELECT a, b, c, d, pg_typeof(b) FROM constr_view;
 SELECT aa_coll_fn(), aa_c_nested(c_nums(1)) FROM dual;
 SELECT * FROM TABLE(aa_coll_fn(c_nums(7)));
 SELECT typname, typcollkind, typcolllimit, typcollnotnull, typacl, obj_description(oid, 'pg_type'),
-  format_type(typbasetype, typtypmod) FROM pg_type WHERE typcollkind <> 'n' ORDER BY 1;
+  format_type(typbasetype, typtypmod) FROM pg_type WHERE typcollkind <> 'n' ORDER BY 1, 7;
 SELECT c_names('a', 'b', 'c', 'd') FROM dual;
 SELECT c_names(NULL) FROM dual;
 SELECT pkg.get_name(2), pkg_s.get_name(3), pkg.get_row(1) FROM dual;
@@ -276,6 +276,16 @@ EXPLAIN (COSTS OFF) SELECT id, v FROM ling ORDER BY v;
 SELECT id, v FROM ling ORDER BY v;
 ROLLBACK;
 ALTER SESSION SET NLS_SORT = BINARY;
+-- A type with the name of one in the schema sys
+SELECT * FROM sl_lists ORDER BY id;
+SELECT id, s, c, sl_first(s) AS first FROM sl_before ORDER BY id;
+SELECT id, o, n, f FROM sl_after ORDER BY id;
+SELECT id, sl_sum(o) AS sum FROM sl_lists WHERE id = 2;
+SELECT pg_get_viewdef('sl_before'::regclass), pg_get_viewdef('sl_after'::regclass) FROM dual;
+SELECT pg_get_function_arguments('sl_first'::regproc) AS first, pg_get_function_arguments('sl_sum'::regproc) AS sum FROM dual;
+SELECT attname, format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'sl_lists'::regclass AND attnum > 0 ORDER BY attnum;
+INSERT INTO sl_lists (id, s, o) VALUES (3, sys.ora_name_list_t('h'), ora_name_list_t(3, 4));
+SELECT * FROM sl_lists WHERE id = 3;
 
 -- Global temporary tables
 SELECT c.relname, c.relkind, c.relpersistence, c.reloptions FROM pg_class c WHERE c.relname LIKE 'gt\_%' ESCAPE '\' ORDER BY c.relname COLLATE "C";

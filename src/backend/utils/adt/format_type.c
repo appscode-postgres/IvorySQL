@@ -644,6 +644,7 @@ format_type_extended(Oid type_oid, int32 typemod, uint16 flags)
 		char	   *typname;
 
 		if ((flags & FORMAT_TYPE_FORCE_QUALIFY) == 0 &&
+			!TypeComesLast(typeform->typnamespace, typeform->typcollkind) &&
 			TypeIsVisible(type_oid))
 			nspname = NULL;
 		else
