@@ -6783,3 +6783,92 @@ SELECT statement FROM pg_cursors ORDER BY statement;
 
 COMMIT;
 DROP TABLE pkg_cursor_t;
+--
+-- A statement that calls a function of a package, a method or a function of a
+-- WITH clause has no parallel plan: a worker would not have the variables.
+--
+CREATE TABLE pkg_par (id NUMBER);
+INSERT INTO pkg_par SELECT LEVEL FROM dual CONNECT BY LEVEL <= 2000;
+ANALYZE pkg_par;
+CREATE PACKAGE pkg_par_p IS
+  v NUMBER := 0;
+  FUNCTION f(a NUMBER) RETURN NUMBER;
+END;
+/
+CREATE PACKAGE BODY pkg_par_p IS
+  FUNCTION f(a NUMBER) RETURN NUMBER IS BEGIN RETURN a + v; END;
+END;
+/
+CREATE TYPE pkg_par_o AS OBJECT (a NUMBER, MEMBER FUNCTION m RETURN NUMBER);
+/
+CREATE TYPE BODY pkg_par_o AS
+  MEMBER FUNCTION m RETURN NUMBER IS BEGIN RETURN pkg_par_p.v; END;
+END;
+/
+BEGIN
+  pkg_par_p.v := 100;
+END;
+/
+SET parallel_setup_cost = 0;
+SET parallel_tuple_cost = 0;
+SET min_parallel_table_scan_size = 0;
+EXPLAIN (COSTS OFF) SELECT COUNT(*) FROM pkg_par WHERE id + 100 = id;
+                    QUERY PLAN                     
+---------------------------------------------------
+ Aggregate
+   ->  Gather
+         Workers Planned: 2
+         ->  Parallel Seq Scan on pkg_par
+               Filter: ((id + '100'::number) = id)
+(5 rows)
+
+EXPLAIN (COSTS OFF) SELECT COUNT(*) FROM pkg_par WHERE pkg_par_p.f(id) = id + 100;
+                           QUERY PLAN                            
+-----------------------------------------------------------------
+ Aggregate
+   ->  Seq Scan on pkg_par
+         Filter: (public.pkg_par_p.f(id) = (id + '100'::number))
+(3 rows)
+
+SELECT COUNT(*) FROM pkg_par WHERE pkg_par_p.f(id) = id + 100;
+ count 
+-------
+  2000
+(1 row)
+
+SELECT SUM(pkg_par_o(id).m()) FROM pkg_par;
+  sum   
+--------
+ 200000
+(1 row)
+
+SELECT COUNT(*) FROM pkg_par WHERE id <= (SELECT pkg_par_p.f(-90) FROM dual);
+ count 
+-------
+    10
+(1 row)
+
+WITH FUNCTION pkg_par_w(a NUMBER) RETURN NUMBER IS BEGIN RETURN a + 1; END;
+SELECT COUNT(*) FROM pkg_par WHERE pkg_par_w(id) = 5;
+ count 
+-------
+     1
+(1 row)
+
+/
+DECLARE
+  n NUMBER;
+  k NUMBER := 7;
+  FUNCTION nested(a NUMBER) RETURN NUMBER IS BEGIN RETURN a + k; END;
+BEGIN
+  SELECT COUNT(*) INTO n FROM pkg_par WHERE id = nested(1);
+  RAISE NOTICE '%', n;
+END;
+/
+NOTICE:  1
+RESET parallel_setup_cost;
+RESET parallel_tuple_cost;
+RESET min_parallel_table_scan_size;
+DROP TYPE pkg_par_o;
+DROP PACKAGE pkg_par_p;
+DROP TABLE pkg_par;
