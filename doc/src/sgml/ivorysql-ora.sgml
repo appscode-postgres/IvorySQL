@@ -3025,8 +3025,9 @@ ALTER TABLE docs ADD tsv tsvector
     <type>text</type> and <type>bytea</type>, as these are domains.  A client
     that wants to know the types sets
     <varname>ivorysql.report_domain_types</varname> to <literal>on</literal>.
-    Then the description of a result has the types themselves.  The values stay
-    the same.  Like <varname>ivorysql.lob_references</varname>, this can only be
+    Then the description of a result has the types themselves, and for a
+    collection its type instead of that of an array.  The values stay the
+    same.  Like <varname>ivorysql.lob_references</varname>, this can only be
     set in a session, and has an effect only on the port for
     <productname>Oracle</productname>.
    </para>
