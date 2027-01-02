@@ -97,7 +97,6 @@ static const struct
 	{"error_on_overlap_time", "FALSE"},
 	{"flagger", "OFF"},
 	{"global_names", "FALSE"},
-	{"nls_comp", "BINARY"},
 	{"nls_nchar_conv_excp", "FALSE"},
 	{"plsql_v2_compatibility", "FALSE"},
 	{"recyclebin", "OFF"},
@@ -392,11 +391,9 @@ set_language(const char *value)
 
 /*
  * Is this one of the fixed settings?  If so, complain about other values.
- * *is_order is set to true for NLS_COMP, which asks for the binary order of
- * strings, which the database may not have.
  */
 static bool
-check_fixed_setting(VariableSetStmt *stmt, bool *is_order)
+check_fixed_setting(VariableSetStmt *stmt)
 {
 	for (int i = 0; i < lengthof(fixed_settings); i++)
 	{
@@ -414,8 +411,6 @@ check_fixed_setting(VariableSetStmt *stmt, bool *is_order)
 							value, asc_toupper(name, strlen(name))),
 					 errdetail("The only supported value is \"%s\".",
 							   fixed_settings[i].value)));
-		if (strcmp(name, "nls_comp") == 0)
-			*is_order = true;
 		return true;
 	}
 	return false;
@@ -608,6 +603,19 @@ ExecAlterSession(List *settings)
 			if (pg_strcasecmp(value, "BINARY") == 0)
 				is_order = true;
 		}
+		else if (pg_strcasecmp(stmt->name, "nls_comp") == 0)
+		{
+			const char *value = single_value(stmt);
+
+			if (pg_strcasecmp(value, "BINARY") == 0)
+				is_order = true;
+			else if (pg_strcasecmp(value, "LINGUISTIC") != 0)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("value \"%s\" of %s is not supported", value, "NLS_COMP"),
+						 errdetail("The supported values are: %s.", "BINARY, LINGUISTIC")));
+			set_option("nls_comp", is_order ? "BINARY" : "LINGUISTIC");
+		}
 		else if (pg_strcasecmp(stmt->name, "time_zone") == 0)
 			set_time_zone(single_value(stmt));
 		else if (pg_strcasecmp(stmt->name, "current_schema") == 0)
@@ -616,7 +624,7 @@ ExecAlterSession(List *settings)
 			set_isolation_level(single_value(stmt));
 		else if (pg_strcasecmp(stmt->name, "constraints") == 0)
 			set_constraints(stmt->kind == VAR_SET_DEFAULT ? "default" : single_value(stmt));
-		else if (check_fixed_setting(stmt, &is_order))
+		else if (check_fixed_setting(stmt))
 			continue;
 		else if (is_without_effect(stmt))
 		{

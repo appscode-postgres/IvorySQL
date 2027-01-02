@@ -345,7 +345,8 @@ planner(Query *parse, const char *query_string, int cursorOptions,
 {
 	PlannedStmt *result;
 
-	parse = (Query *) ora_nls_apply((Node *) parse);
+	parse = (Query *) ora_nls_apply((Node *) parse,
+									(cursorOptions & CURSOR_OPT_ORA_BINARY) != 0);
 
 	if (planner_hook)
 		result = (*planner_hook) (parse, query_string, cursorOptions,
@@ -412,6 +413,7 @@ standard_planner(Query *parse, const char *query_string, int cursorOptions,
 	glob->lastPlanNodeId = 0;
 	glob->transientPlan = false;
 	glob->dependsOnRole = false;
+	glob->ora_binary = (cursorOptions & CURSOR_OPT_ORA_BINARY) != 0;
 	glob->partition_directory = NULL;
 	glob->rel_notnullatts_hash = NULL;
 

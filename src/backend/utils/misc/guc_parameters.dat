@@ -2521,6 +2521,16 @@
   assign_hook => 'assign_nls_calendar',
 },
 
+{ name => 'nls_comp', type => 'enum', context => 'PGC_USERSET', group => 'COMPAT_ORACLE_OPTIONS',
+  short_desc => 'Compatible Oracle NLS parameter for NLS_COMP.',
+  long_desc => 'LINGUISTIC compares strings by NLS_SORT, and BINARY by the collation of the database.',
+  flags => 'GUC_NOT_IN_SAMPLE',
+  variable => 'nls_comp',
+  boot_val => 'ORA_COMP_BINARY',
+  options => 'nls_comp_options',
+  assign_hook => 'assign_nls_comp',
+},
+
 { name => 'nls_currency', type => 'string', context => 'PGC_USERSET', group => 'COMPAT_ORACLE_OPTIONS',
   short_desc => 'Compatible Oracle NLS parameter for NLS_CURRENCY.',
   flags => 'GUC_NOT_IN_SAMPLE',

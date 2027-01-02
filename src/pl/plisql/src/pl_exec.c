@@ -64,6 +64,7 @@
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/ora_compatible.h"
+#include "utils/ora_nls.h"
 #include "utils/rel.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
@@ -9843,6 +9844,30 @@ exec_prepare_plan(PLiSQL_execstate * estate,
 }
 
 /*
+ * Is this a routine or package of the system?  What these compare doesn't depend
+ * on NLS_COMP, as their own statements aren't those of the user.
+ */
+static bool
+in_system_schema(PLiSQL_function * func)
+{
+	Oid			namespace = InvalidOid;
+
+	if (func->item != NULL)
+	{
+		HeapTuple	tup = SearchSysCache1(PKGOID, ObjectIdGetDatum(func->item->pkey));
+
+		if (HeapTupleIsValid(tup))
+		{
+			namespace = ((Form_pg_package) GETSTRUCT(tup))->pkgnamespace;
+			ReleaseSysCache(tup);
+		}
+	}
+	else if (OidIsValid(func->fn_oid))
+		namespace = get_func_namespace(func->fn_oid);
+	return OidIsValid(namespace) && ora_is_system_schema(namespace);
+}
+
+/*
  * The same, with "lob_references" for a query whose rows are assigned to
  * variables.  The caller has to expect columns with references to LOBs of
  * tables, see fetched_lobs().
@@ -9862,7 +9887,8 @@ prepare_plan(PLiSQL_execstate * estate, PLiSQL_expr * expr, int cursorOptions,
 	options.parserSetup = (ParserSetupHook) plisql_parser_setup;
 	options.parserSetupArg = expr;
 	options.parseMode = expr->parseMode;
-	options.cursorOptions = cursorOptions;
+	options.cursorOptions = cursorOptions |
+		(in_system_schema(estate->func) ? CURSOR_OPT_ORA_BINARY : 0);
 	if (lob_references)
 		options.lob_references = ORA_LOB_REFERENCES_PLISQL;
 	expr->constructors = NIL;

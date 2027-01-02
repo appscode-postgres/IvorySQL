@@ -1735,6 +1735,60 @@ AS 'MODULE_PATHNAME', 'ora_sort_key'
 LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 /*
+ * What compares strings with NLS_COMP = LINGUISTIC, see ora_compare.c: keys
+ * without a limit, and LIKE, INSTR and the like by the letters of a sort
+ */
+CREATE FUNCTION sys._ora_whole_key(pg_catalog.text, sort pg_catalog.int4) RETURNS sys.raw
+AS 'MODULE_PATHNAME', 'ora_whole_key'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_whole_key(pg_catalog.bpchar, sort pg_catalog.int4) RETURNS sys.raw
+AS 'MODULE_PATHNAME', 'ora_whole_key'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_whole_key(sys.oracharchar, sort pg_catalog.int4) RETURNS sys.raw
+AS 'MODULE_PATHNAME', 'ora_whole_key'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_whole_key(sys.oracharbyte, sort pg_catalog.int4) RETURNS sys.raw
+AS 'MODULE_PATHNAME', 'ora_whole_key'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_compare_support(pg_catalog.internal) RETURNS pg_catalog.internal
+AS 'MODULE_PATHNAME', 'ora_compare_support'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_same_string(pg_catalog.text, pg_catalog.text, sort pg_catalog.int4) RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_same_string'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE
+SUPPORT sys._ora_compare_support;
+
+CREATE FUNCTION sys._ora_like(pg_catalog.text, pg_catalog.text, sort pg_catalog.int4) RETURNS pg_catalog.bool
+AS 'MODULE_PATHNAME', 'ora_linguistic_like'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE
+SUPPORT sys._ora_compare_support;
+
+CREATE FUNCTION sys._ora_instr(pg_catalog.text, pg_catalog.text, pg_catalog.int4, pg_catalog.int4, sort pg_catalog.int4, bytes pg_catalog.bool) RETURNS pg_catalog.int4
+AS 'MODULE_PATHNAME', 'ora_linguistic_instr'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_instr(pg_catalog.text, pg_catalog.text, sys.number, sys.number, sort pg_catalog.int4, bytes pg_catalog.bool) RETURNS pg_catalog.int4
+AS 'MODULE_PATHNAME', 'ora_linguistic_instr_number'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_replace(pg_catalog.text, pg_catalog.text, pg_catalog.text, sort pg_catalog.int4) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ora_linguistic_replace'
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_trim(pg_catalog.text, pg_catalog.text, at_start pg_catalog.bool, at_end pg_catalog.bool, sort pg_catalog.int4) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ora_linguistic_trim'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_translate(pg_catalog.text, pg_catalog.text, pg_catalog.text, sort pg_catalog.int4) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ora_linguistic_translate'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+/*
  * Compare strings by these keys, for queries that can't have the key as another
  * column.  The collation of the strings says which sort that is; each of these
  * collations is only a name for it, with its number.

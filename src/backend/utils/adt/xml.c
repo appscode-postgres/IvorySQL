@@ -3049,6 +3049,7 @@ query_to_xml_internal(const char *query, char *tablename,
 	StringInfo	result;
 	char	   *xmltn;
 	uint64		i;
+	SPIExecuteOptions options = {0};
 
 	if (tablename)
 		xmltn = map_sql_identifier_to_xml_name(tablename, true, false);
@@ -3058,7 +3059,9 @@ query_to_xml_internal(const char *query, char *tablename,
 	result = makeStringInfo();
 
 	SPI_connect();
-	if (SPI_execute(query, true, 0) != SPI_OK_SELECT)
+	/* The user's query, so NLS_COMP matters */
+	options.read_only = true;
+	if (SPI_execute_extended(query, &options) != SPI_OK_SELECT)
 		ereport(ERROR,
 				(errcode(ERRCODE_DATA_EXCEPTION),
 				 errmsg("invalid query")));

@@ -35,6 +35,7 @@
 
 #include "access/htup_details.h"
 #include "access/xact.h"
+#include "catalog/catalog.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_collation.h"
 #include "catalog/pg_language.h"
@@ -51,6 +52,7 @@
 #include "nodes/nodeFuncs.h"
 #include "optimizer/optimizer.h"
 #include "parser/parse_coerce.h"
+#include "replication/logicalworker.h"
 #include "replication/walsender.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
@@ -82,6 +84,7 @@ char	   *nls_currency = "$";
 char	   *nls_iso_currency = "AMERICA";
 char	   *nls_dual_currency = "$";
 char	   *nls_sort = "BINARY";
+int			nls_comp = ORA_COMP_BINARY;
 char	   *nls_time_format = "HH.MI.SSXFF AM";
 char	   *nls_time_tz_format = "HH.MI.SSXFF AM TZR";
 
@@ -98,6 +101,7 @@ static bool session_valid = false;
 #define NLS_NUMBER			0x02	/* number with a format */
 #define NLS_DATE			0x04	/* date or timestamp */
 #define NLS_ORDER			0x08	/* order of strings */
+#define NLS_COMPARE			0x10	/* comparisons of strings */
 
 static int	session_changes = 0;
 
@@ -716,6 +720,13 @@ assign_nls_calendar(int newval, void *extra)
 		ora_nls_settings_changed();
 }
 
+void
+assign_nls_comp(int newval, void *extra)
+{
+	if (nls_comp != newval)
+		ora_nls_settings_changed();
+}
+
 /*
  * A setting has a name that is not in the tables.  It can come from the
  * configuration file, or have been in ora_nls.conf before.  Without Oracle mode
@@ -780,6 +791,8 @@ session_settings(void)
 			(void) ora_find_sort(nls_sort, &session_sort);
 		if (session_sort != ORA_SORT_BINARY)
 			session_changes |= NLS_ORDER;
+		if (session_sort != ORA_SORT_BINARY && nls_comp == ORA_COMP_LINGUISTIC)
+			session_changes |= NLS_COMPARE;
 		session_valid = true;
 	}
 	return &session_nls;
@@ -1705,24 +1718,87 @@ type_kind(Oid type)
 		ora_nls_converts(type) ? NLS_DATE : 0;
 }
 
+static Node *apply_mutator(Node *node, void *context);
+
+/*
+ * Change a query where strings are compared by NLS_SORT.
+ *
+ * The views of the system keep their own meaning.  So do policies for the rows
+ * of a table and views with security_barrier: the session of a user must not
+ * decide which rows these let through.
+ */
+static Query *
+apply_linguistic(Query *query, OraCompareContext *context)
+{
+	OraCompareContext inner = *context;
+	OraCompareContext binary;
+	List	   *rtable = NIL;
+	Query	   *result;
+
+	inner.queries = lcons(query, context->queries);
+	binary = inner;
+	binary.linguistic = false;
+
+	result = query_tree_mutator(query, apply_mutator, &inner, QTW_IGNORE_RANGE_TABLE);
+	foreach_node(RangeTblEntry, rte, query->rtable)
+	{
+		bool		is_binary = false;
+		RangeTblEntry *newrte = makeNode(RangeTblEntry);
+
+		if (rte->rtekind == RTE_SUBQUERY && OidIsValid(rte->relid))
+			is_binary = rte->security_barrier ||
+				ora_is_system_schema(get_rel_namespace(rte->relid));
+
+		*newrte = *rte;
+		newrte->securityQuals = NIL;
+		newrte = linitial(range_table_mutator(list_make1(newrte), apply_mutator,
+											  is_binary ? &binary : &inner, 0));
+		newrte->securityQuals = (List *) apply_mutator((Node *) rte->securityQuals, &binary);
+		rtable = lappend(rtable, newrte);
+	}
+	result->rtable = rtable;
+	ora_compare_query(result, &inner);
+	return result;
+}
+
 static Node *
 apply_mutator(Node *node, void *context)
 {
+	OraCompareContext *compare = (OraCompareContext *) context;
+
 	if (node == NULL)
 		return NULL;
 
 	if (IsA(node, Query))
 	{
-		Query	   *query = query_tree_mutator((Query *) node, apply_mutator, context, 0);
+		Query	   *query;
+
+		if (compare->linguistic)
+			query = apply_linguistic((Query *) node, compare);
+		else
+			query = query_tree_mutator((Query *) node, apply_mutator, context, 0);
 
 		if ((session_changes & NLS_ORDER) != 0)
 			query = ora_sort_query(query, session_sort);
 		return (Node *) query;
 	}
 
+	if (IsA(node, WithCheckOption) && compare->linguistic &&
+		((WithCheckOption *) node)->kind != WCO_VIEW_CHECK &&
+		((WithCheckOption *) node)->kind != WCO_VIEW_CONFLICT_CHECK)
+	{
+		/* A policy for rows, see apply_linguistic() */
+		OraCompareContext binary = *compare;
+
+		binary.linguistic = false;
+		return expression_tree_mutator(node, apply_mutator, &binary);
+	}
+
 	if (IsA(node, Aggref) && (session_changes & NLS_ORDER) != 0)
 	{
 		node = expression_tree_mutator(node, apply_mutator, context);
+		if (compare->linguistic)
+			node = ora_compare_expr(node, compare);
 		ora_sort_aggref((Aggref *) node, session_sort);
 		return node;
 	}
@@ -1806,21 +1882,43 @@ apply_mutator(Node *node, void *context)
 										  result->funcformat, result->funccollid,
 										  result->inputcollid, result->args,
 										  result->location);
-		return (Node *) result;
+		return compare->linguistic ? ora_compare_expr((Node *) result, compare) :
+			(Node *) result;
 	}
 
-	return expression_tree_mutator(node, apply_mutator, context);
+	node = expression_tree_mutator(node, apply_mutator, context);
+	return compare->linguistic ? ora_compare_expr(node, compare) : node;
 }
 
 /*
  * Replace the conversions in a query or an expression by those with the settings
  * of the session.  This must not be used for expressions that belong to a table,
  * such as those of an index.
+ *
+ * If "binary" is true, this is a query of the server itself, and doesn't compare
+ * strings by NLS_SORT whatever NLS_COMP is.
  */
 Node *
-ora_nls_apply(Node *node)
+ora_nls_apply(Node *node, bool binary)
 {
-	return ora_nls_in_use() ? apply_mutator(node, NULL) : node;
+	OraCompareContext context = {0};
+
+	if (!ora_nls_in_use())
+		return node;
+	context.sort = session_sort;
+	context.linguistic = !binary && (session_changes & NLS_COMPARE) != 0 &&
+		!am_walsender && !IsLogicalWorker();
+	return apply_mutator(node, &context);
+}
+
+/*
+ * The schemas whose views and functions don't depend on NLS_COMP
+ */
+bool
+ora_is_system_schema(Oid namespace)
+{
+	return namespace == PG_SYS_NAMESPACE || IsCatalogNamespace(namespace) ||
+		namespace == get_namespace_oid("information_schema", true);
 }
 
 /* The expression that was replaced by this one, to show it */
@@ -1861,7 +1959,7 @@ ora_nls_prepare_expr(Expr *expr)
 
 	if (!ora_nls_in_use())
 		return expr;
-	return expression_planner_with_deps((Expr *) ora_nls_apply((Node *) expr),
+	return expression_planner_with_deps((Expr *) ora_nls_apply((Node *) expr, false),
 										&relations, &items);
 }
 

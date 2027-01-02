@@ -413,7 +413,7 @@ ora_lengthc_unsupported(PG_FUNCTION_ARGS)
 /*
  * Get a position or length from a NUMBER, whose fraction is ignored
  */
-static int32
+int32
 get_integer_arg(Datum num)
 {
 	return DatumGetInt32(DirectFunctionCall1(numeric_int4,
