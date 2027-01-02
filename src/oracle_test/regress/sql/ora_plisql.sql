@@ -747,6 +747,39 @@ alter procedure public.test_pg_proc compile debug;
 alter procedure public.test_pg_proc compile debug sd = mv;
 alter procedure public.test_pg_proc compile debug reuse settings;
 
+-- only the owner can do that, with these forms of ALTER, too
+create function test_func return number is begin return 1; end;
+/
+create role regress_compile_user;
+create role regress_compile_owner;
+create role regress_compile_member in role regress_compile_owner;
+set role regress_compile_user;
+alter function test_func compile;
+alter function test_func editionable;
+alter function test_func noneditionable;
+alter procedure test_proc compile;
+alter procedure test_proc editionable;
+alter procedure test_proc noneditionable;
+alter procedure test_pg_proc compile;
+reset role;
+select proname, prostatus from pg_proc where proname in ('test_func', 'test_proc') order by proname;
+
+alter function test_func owner to regress_compile_owner;
+alter procedure test_proc owner to regress_compile_owner;
+set role regress_compile_owner;
+alter function test_func compile;
+alter procedure test_proc noneditionable;
+set role regress_compile_member;
+alter function test_func editionable;
+alter procedure test_proc compile;
+reset role;
+alter function test_func compile;
+alter procedure test_proc compile;
+select proname, prostatus from pg_proc where proname in ('test_func', 'test_proc') order by proname;
+drop function test_func;
+alter procedure test_proc owner to current_user;
+drop role regress_compile_user, regress_compile_member, regress_compile_owner;
+
 --drop procedure
 drop function test_proc;--error
 drop procedure test_proc;
