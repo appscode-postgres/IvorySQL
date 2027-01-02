@@ -106,6 +106,18 @@ oracle-check: all
 oracle-check-tests: all | oracle-temp-install
 	$(oracle_regress_check) $(ORACLE_REGRESS_OPTS) $(MAXCONNOPT) $(TESTS) $(EXTRA_TESTS)
 
+# The same tests with the default value of ivorysql.integer_types.  The expected
+# files are made with the value "postgres", so integer_types.diff contains what is
+# different.  oracle-update-integer-types writes it again after such a run.
+.PHONY: oracle-check-integer-types oracle-update-integer-types
+oracle-check-integer-types: all | oracle-temp-install
+	rm -rf results integer_types.diff.new
+	-$(oracle_regress_check) $(ORACLE_REGRESS_OPTS) --integer-types=oracle --schedule=$(srcdir)/parallel_schedule $(MAXCONNOPT)
+	$(PERL) $(srcdir)/compare_integer_types.pl $(srcdir) .
+
+oracle-update-integer-types:
+	$(PERL) $(srcdir)/compare_integer_types.pl $(srcdir) . --update
+
 oracle-installcheck: all
 	$(oracle_regress_installcheck) $(ORACLE_REGRESS_OPTS) --schedule=$(srcdir)/serial_schedule --port 1521 --max-connections=1 $(EXTRA_TESTS)
 	$(oracle_regress_installcheck) $(ORACLE_REGRESS_OPTS) --schedule=$(srcdir)/parallel_schedule --port 1521 --max-connections=1 $(EXTRA_TESTS)

@@ -379,7 +379,7 @@ END;
 SELECT count(DISTINCT xmin::text), max(xmin::text::bigint) - min(xmin::text::bigint) AS used FROM x;
  count | used 
 -------+------
-     6 |    5
+     6 | 5
 (1 row)
 
 -- the same row in several statements

@@ -1573,6 +1573,14 @@
   options => 'case_conversion_mode',
 },
 
+{ name => 'ivorysql.integer_types', type => 'enum', context => 'PGC_USERSET', group => 'COMPAT_ORACLE_OPTIONS',
+  short_desc => 'Selects the meaning of integers in Oracle mode.',
+  long_desc => 'Valid values are ORACLE (integers that are added, subtracted or multiplied in SQL become NUMBERs) and POSTGRES.',
+  variable => 'integer_types',
+  boot_val => 'INTEGER_TYPES_ORACLE',
+  options => 'integer_types_options',
+},
+
 # internal: set while values from or for another server are converted
 { name => 'ivorysql.iso_datetime_io', type => 'enum', context => 'PGC_USERSET', group => 'DEVELOPER_OPTIONS',
   short_desc => 'Lets Oracle\'s types for dates have the ISO format instead of the NLS formats.',

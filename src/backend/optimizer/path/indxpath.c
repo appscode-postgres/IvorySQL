@@ -23,6 +23,7 @@
 #include "catalog/pg_operator.h"
 #include "catalog/pg_opfamily.h"
 #include "catalog/pg_type.h"
+#include "commands/defrem.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
 #include "nodes/supportnodes.h"
@@ -33,7 +34,11 @@
 #include "optimizer/placeholder.h"
 #include "optimizer/prep.h"
 #include "optimizer/restrictinfo.h"
+#include "parser/parse_func.h"
+#include "parser/parse_ora_args.h"
+#include "utils/guc.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_compatible.h"
 #include "utils/selfuncs.h"
 
 
@@ -160,6 +165,12 @@ static IndexClause *match_opclause_to_indexcol(PlannerInfo *root,
 											   RestrictInfo *rinfo,
 											   int indexcol,
 											   IndexOptInfo *index);
+static Node *match_integer_index_to_number(Node *operand, int indexcol,
+										   IndexOptInfo *index);
+static IndexClause *match_number_opclause_to_indexcol(PlannerInfo *root,
+													  RestrictInfo *rinfo,
+													  int indexcol,
+													  IndexOptInfo *index);
 static IndexClause *match_funcclause_to_indexcol(PlannerInfo *root,
 												 RestrictInfo *rinfo,
 												 int indexcol,
@@ -3009,6 +3020,135 @@ match_opclause_to_indexcol(PlannerInfo *root,
 											 index);
 	}
 
+	if (compatible_db == ORA_PARSER)
+		return match_number_opclause_to_indexcol(root, rinfo, indexcol, index);
+
+	return NULL;
+}
+
+/*
+ * Does an index column of an integer type have the integer that was converted
+ * to this NUMBER?  Then return the expression with the integer.
+ */
+static Node *
+match_integer_index_to_number(Node *operand, int indexcol, IndexOptInfo *index)
+{
+	Node	   *integer;
+	Oid			type = index->opcintype[indexcol];
+
+	if ((index->relam != BTREE_AM_OID && index->relam != HASH_AM_OID) ||
+		(type != INT2OID && type != INT4OID && type != INT8OID) ||
+		exprType(operand) != NUMBEROID)
+		return NULL;
+	integer = OraNumberToInteger(operand);
+	if (integer == NULL || !match_index_to_operand(integer, indexcol, index))
+		return NULL;
+	return integer;
+}
+
+/*
+ * match_number_opclause_to_indexcol()
+ *	  Use an index on integers for a comparison of NUMBERs in Oracle mode.
+ *
+ * If an integer is compared with a NUMBER, both sides are NUMBERs, and the
+ * index doesn't match.  This also happens with "i = j + 1", as the result of
+ * Oracle's arithmetic is a NUMBER, and with "i + 1 = 5" if the index is on
+ * PostgreSQL's expression i + 1.  But the integers that can have such a value
+ * are found with another condition.  See number.c in ivorysql_ora, whose
+ * functions return the end of the range for numbers beyond it.  So a bigint at
+ * the end of the range is found in any case, and the result has to be checked.
+ */
+static IndexClause *
+match_number_opclause_to_indexcol(PlannerInfo *root, RestrictInfo *rinfo,
+								  int indexcol, IndexOptInfo *index)
+{
+	OpExpr	   *clause = (OpExpr *) rinfo->clause;
+	Oid			argtype = NUMBEROID;
+	Oid			opclass;
+	int			strategy;
+
+	if (exprType(linitial(clause->args)) != NUMBEROID ||
+		exprType(lsecond(clause->args)) != NUMBEROID)
+		return NULL;
+
+	for (int i = 0; i < 2; i++)
+	{
+		Node	   *value = list_nth(clause->args, 1 - i);
+		Node	   *integer;
+		char	   *convert;
+		Oid			funcid;
+		Oid			opno;
+		Oid			type;
+		Expr	   *expr;
+		IndexClause *iclause;
+
+		if (bms_is_member(index->rel->relid,
+						  i == 0 ? rinfo->right_relids : rinfo->left_relids) ||
+			contain_volatile_functions(value))
+			continue;
+		integer = match_integer_index_to_number(list_nth(clause->args, i),
+												indexcol, index);
+		if (integer == NULL)
+			continue;
+
+		/* Which comparison of NUMBERs is it? */
+		opclass = GetDefaultOpClass(NUMBEROID, BTREE_AM_OID);
+		if (!OidIsValid(opclass))
+			return NULL;
+		opno = i == 0 ? clause->opno : get_commutator(clause->opno);
+		if (!OidIsValid(opno))
+			return NULL;
+		strategy = get_op_opfamily_strategy(opno, get_opclass_family(opclass));
+		switch (strategy)
+		{
+			case BTLessStrategyNumber:
+				strategy = BTLessEqualStrategyNumber;
+				convert = "number_int8_ceil";
+				break;
+			case BTLessEqualStrategyNumber:
+				convert = "number_int8_floor";
+				break;
+			case BTEqualStrategyNumber:
+				convert = "number_int8_exact";
+				break;
+			case BTGreaterEqualStrategyNumber:
+				convert = "number_int8_ceil";
+				break;
+			case BTGreaterStrategyNumber:
+				strategy = BTGreaterEqualStrategyNumber;
+				convert = "number_int8_floor";
+				break;
+			default:
+				return NULL;
+		}
+
+		type = index->opcintype[indexcol];
+		opno = get_opfamily_member_for_cmptype(index->opfamily[indexcol],
+											   type, INT8OID, strategy);
+		funcid = LookupFuncName(list_make2(makeString("sys"),
+										   makeString(convert)),
+								1, &argtype, true);
+		if (!OidIsValid(opno) || !OidIsValid(funcid))
+			return NULL;
+
+		expr = (Expr *) makeFuncExpr(funcid, INT8OID,
+									 list_make1(copyObject(value)),
+									 InvalidOid, InvalidOid,
+									 COERCE_EXPLICIT_CALL);
+		expr = (Expr *) eval_const_expressions(root, (Node *) expr);
+		expr = make_opclause(opno, BOOLOID, false, (Expr *) integer, expr,
+							 InvalidOid, InvalidOid);
+		set_opfuncid((OpExpr *) expr);
+
+		iclause = makeNode(IndexClause);
+		iclause->rinfo = rinfo;
+		iclause->indexquals = list_make1(make_simple_restrictinfo(root, expr));
+		iclause->lossy = true;
+		iclause->indexcol = indexcol;
+		iclause->indexcols = NIL;
+		return iclause;
+	}
+
 	return NULL;
 }
 
@@ -4106,6 +4246,11 @@ ec_member_matches_indexcol(PlannerInfo *root, RelOptInfo *rel,
 
 	curFamily = index->opfamily[indexcol];
 	curCollation = index->indexcollations[indexcol];
+
+	/* See match_number_opclause_to_indexcol() */
+	if (compatible_db == ORA_PARSER &&
+		match_integer_index_to_number((Node *) em->em_expr, indexcol, index))
+		return true;
 
 	/*
 	 * If it's a btree index, we can reject it if its opfamily isn't

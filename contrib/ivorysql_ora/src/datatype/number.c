@@ -161,7 +161,7 @@ number_int8_exact(PG_FUNCTION_ARGS)
 }
 
 /*
- * If this is a smallint or integer that was converted to NUMBER, return it.
+ * If this is an integer that was converted to NUMBER, return it.
  * ROWNUM, which is always positive, is as good.
  */
 static Node *
@@ -178,7 +178,8 @@ get_converted_integer(Node *node)
 		return NULL;
 	arg = linitial(func->args);
 	type = exprType(arg);
-	if (type != INT2OID && type != INT4OID && !IsA(arg, RownumExpr))
+	if (type != INT2OID && type != INT4OID && type != INT8OID &&
+		!IsA(arg, RownumExpr))
 		return NULL;
 
 	tup = SearchSysCache2(CASTSOURCETARGET, ObjectIdGetDatum(type),
@@ -288,6 +289,24 @@ number_compare_support(PG_FUNCTION_ARGS)
 	}
 
 	type = exprType(integer);
+
+	/*
+	 * A bigint can have the values at the end of the range.  But a constant that
+	 * is another one is as good.  Otherwise the index is found later, see
+	 * match_number_opclause_to_indexcol().
+	 */
+	if (type == INT8OID && !IsA(integer, RownumExpr))
+	{
+		int64		value;
+
+		if (!IsA(right, Const) || ((Const *) right)->constisnull)
+			PG_RETURN_POINTER(NULL);
+		value = DatumGetInt64(DirectFunctionCall1(number_int8_exact,
+												  ((Const *) right)->constvalue));
+		if (value == PG_INT64_MIN)
+			PG_RETURN_POINTER(NULL);
+	}
+
 	opno = get_opfamily_member_for_cmptype(INTEGER_BTREE_FAM_OID, type, INT8OID,
 										   cmptype);
 	if (negate && OidIsValid(opno))

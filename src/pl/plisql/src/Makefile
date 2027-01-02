@@ -66,7 +66,8 @@ OBJS = \
 DATA = plisql.control plisql--1.0.sql
 
 
-ORACLE_REGRESS_OPTS = --dbname=$(PL_TESTDB)
+# These tests run with the types that users have by default.
+ORACLE_REGRESS_OPTS = --dbname=$(PL_TESTDB) --integer-types=oracle
 
 REGRESS = plisql_array plisql_call plisql_control plisql_copy plisql_domain \
 	plisql_record plisql_cache plisql_simple plisql_transaction plisql_savepoint \

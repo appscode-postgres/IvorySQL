@@ -253,6 +253,62 @@ OraXmlMethod(const char *name, bool is_static)
 	return NIL;
 }
 
+static Node *
+get_argument_value(Node *arg)
+{
+	return IsA(arg, NamedArgExpr) ? (Node *) ((NamedArgExpr *) arg)->arg : arg;
+}
+
+/*
+ * Is there an argument that is a NUMBER only because of Oracle's arithmetic (see
+ * OraIntegersToNumbers()), while the function wants something else?
+ *
+ * Otherwise a function that exists for an integer and for a string, say, would
+ * get the string if it is called with "a + 1".
+ */
+static bool
+ora_has_integer_arithmetic(List *fargs, const Oid *actual_arg_types,
+						   FuncDetailCode result, const Oid *declared_arg_types)
+{
+	foreach_ptr(Node, arg, fargs)
+	{
+		int			i = foreach_current_index(arg);
+
+		if (actual_arg_types[i] != NUMBEROID ||
+			!OidIsValid(OraIntegerArithmeticType(get_argument_value(arg))))
+			continue;
+		if (result == FUNCDETAIL_NOTFOUND || result == FUNCDETAIL_MULTIPLE)
+			return true;
+		if (result != FUNCDETAIL_COERCION && declared_arg_types[i] != NUMBEROID)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * Use the function that was found for integers if it has integers there, or if
+ * there is no other one.
+ */
+static bool
+ora_accepts_integers(List *fargs, FuncDetailCode result,
+					 FuncDetailCode int_result, const Oid *int_declared)
+{
+	if (int_result == FUNCDETAIL_NOTFOUND || int_result == FUNCDETAIL_MULTIPLE ||
+		int_result == FUNCDETAIL_COERCION)
+		return false;
+	if (result == FUNCDETAIL_NOTFOUND || result == FUNCDETAIL_MULTIPLE)
+		return true;
+	foreach_ptr(Node, arg, fargs)
+	{
+		Oid			type = int_declared[foreach_current_index(arg)];
+
+		if (OidIsValid(OraIntegerArithmeticType(get_argument_value(arg))) &&
+			type != INT2OID && type != INT4OID && type != INT8OID)
+			return false;
+	}
+	return true;
+}
+
 /*
  * The work of the two functions above.  If method_self is given, the name is
  * that of a method, and nothing else is looked for.
@@ -817,6 +873,7 @@ ParseFuncOrColumnInternal(ParseState *pstate, List *funcname, List *fargs,
 				 parser_errposition(pstate, location)));
 
 	if (fdresult == FUNCDETAIL_NOTFOUND)
+	{
 		fdresult = func_get_detail(funcname, fargs, argnames, nargs,
 								   actual_arg_types,
 								   !func_variadic, true, proc_call,
@@ -824,6 +881,71 @@ ParseFuncOrColumnInternal(ParseState *pstate, List *funcname, List *fargs,
 								   &funcid, &rettype, &retset,
 								   &nvargs, &vatype,
 								   &declared_arg_types, &argdefaults);
+
+		/* Is there a better one if "a + 1" is an integer? */
+		if (ORA_PARSER == compatible_db && !is_column &&
+			ora_has_integer_arithmetic(fargs, actual_arg_types,
+									   fdresult, declared_arg_types))
+		{
+			FuncDetailCode int_result;
+			int			int_flags;
+			Oid			int_arg_types[FUNC_MAX_ARGS];
+			Oid			int_funcid;
+			Oid			int_rettype;
+			bool		int_retset;
+			int			int_nvargs;
+			Oid			int_vatype;
+			Oid		   *int_declared;
+			List	   *int_defaults;
+
+			memcpy(int_arg_types, actual_arg_types, nargs * sizeof(Oid));
+			foreach(l, fargs)
+			{
+				Oid			type = OraIntegerArithmeticType(get_argument_value(lfirst(l)));
+
+				if (OidIsValid(type))
+					int_arg_types[foreach_current_index(l)] = type;
+			}
+			int_result = func_get_detail(funcname, fargs, argnames, nargs,
+										 int_arg_types,
+										 !func_variadic, true, proc_call,
+										 &int_flags,
+										 &int_funcid, &int_rettype, &int_retset,
+										 &int_nvargs, &int_vatype,
+										 &int_declared, &int_defaults);
+			if (ora_accepts_integers(fargs, fdresult, int_result, int_declared))
+			{
+				foreach(l, fargs)
+				{
+					Node	   *value = get_argument_value(lfirst(l));
+					int			i = foreach_current_index(l);
+
+					if (int_arg_types[i] == actual_arg_types[i])
+						continue;
+					value = coerce_type(pstate, value, NUMBEROID,
+										int_arg_types[i], -1,
+										COERCION_ASSIGNMENT,
+										COERCE_EXPLICIT_CAST, -1);
+					if (IsA(lfirst(l), NamedArgExpr))
+						((NamedArgExpr *) lfirst(l))->arg = (Expr *) value;
+					else
+						lfirst(l) = value;
+					actual_arg_types[i] = int_arg_types[i];
+				}
+				if (fargs != NIL)
+					first_arg = linitial(fargs);
+				fdresult = int_result;
+				fgc_flags = int_flags;
+				funcid = int_funcid;
+				rettype = int_rettype;
+				retset = int_retset;
+				nvargs = int_nvargs;
+				vatype = int_vatype;
+				declared_arg_types = int_declared;
+				argdefaults = int_defaults;
+			}
+		}
+	}
 
 	/* Oracle's VALUE(t) is the object that the row t is */
 	if (fdresult == FUNCDETAIL_NOTFOUND && ORA_PARSER == compatible_db &&

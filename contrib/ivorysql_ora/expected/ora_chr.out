@@ -113,7 +113,7 @@ View definition:
     ascii(c::text) AS c,
     ascii(l::text) AS l,
     chr(n::pg_catalog.float8) AS chr,
-    chr(id + 64) AS chr_int,
+    chr((id::number + 64::number)::integer) AS chr_int,
     nchr(n::pg_catalog.float8) AS chr_using
    FROM ct;
 

@@ -867,6 +867,8 @@ RestoreArchive(Archive *AHX)
 				 "RESET ivorysql.allow_functional_grouping;\n"
 				 "RESET ivorysql.default_with_rowids;\n"
 				 "RESET ivorysql.create_rowid_index;\n"
+				 "SELECT pg_catalog.set_config(name, reset_val, false) "
+				 "FROM pg_catalog.pg_settings WHERE name = 'ivorysql.integer_types';\n"
 				 "RESET ivorysql.compatible_mode;\n"
 				 "\\parser\n\n");
 
@@ -3555,6 +3557,16 @@ _doSetFixedOutputState(ArchiveHandle *AH)
 		ahprintf(AH, "SET row_security = off;\n");
 
 	ahprintf(AH, "SET ivorysql.identifier_case_switch = normal;\n");
+
+	/*
+	 * An operator between two integers is the one of PostgreSQL.  An index on
+	 * such an expression must keep its type, and an older server doesn't say
+	 * which operator it is.  An older server can read the dump, too: it doesn't
+	 * have the setting, and SET would be an error there.
+	 */
+	ahprintf(AH,
+			 "SELECT pg_catalog.set_config(name, 'postgres', false) "
+			 "FROM pg_catalog.pg_settings WHERE name = 'ivorysql.integer_types';\n");
 
 	/*
 	 * Whoever creates an object owns it, until ALTER ... OWNER TO.  With

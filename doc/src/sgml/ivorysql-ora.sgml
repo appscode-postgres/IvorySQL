@@ -3607,6 +3607,96 @@ END;
   </itemizedlist>
  </sect2>
 
+ <sect2 id="ivorysql-ora-integer-arithmetic">
+  <title>Arithmetic with Integers</title>
+
+  <para>
+   <productname>Oracle</productname>'s SQL calculates with <type>NUMBER</type>
+   only.  So the result of <literal>+</literal>, <literal>-</literal> and
+   <literal>*</literal> is a <type>NUMBER</type> in SQL statements on the
+   <productname>Oracle</productname> port, even if both operands are integers of
+   <productname>PostgreSQL</productname>, and can't exceed their range:
+<programlisting>
+SELECT 100000 * 100000, LENGTH('abc') * 1000000000 FROM dual;
+</programlisting>
+   The same is true for a minus sign and for <function>ABS</function>.  The
+   result of <literal>/</literal> is always a <type>NUMBER</type>.
+   <literal>SELECT 7 / 2 FROM dual</literal> is 3.5.  <function>MOD</function>
+   of two integers is an integer, as it always fits.  The results of
+   <function>SUM</function>, <function>COUNT</function> and
+   <function>AVG</function> don't depend on this.
+  </para>
+
+  <para>
+   Such a result can be used where an integer is expected, for example as an
+   argument of a function that has a parameter of type <type>int4</type>; an
+   error is raised if it doesn't fit.  If there is also a function with a
+   parameter of type <type>NUMBER</type>, that one is called.  Comparing it with
+   a column that is an integer, as in <literal>id = :x + 1</literal>, can use an
+   index on the column.
+  </para>
+
+  <para>
+   The expressions of PL/iSQL, such as the right side of an assignment, still
+   calculate with integers if both operands are some, and raise an error if the
+   result doesn't fit.  This is what <productname>Oracle</productname> does with
+   <type>PLS_INTEGER</type>.  Functions in the languages <literal>sql</literal>
+   and <literal>plpgsql</literal> and the scripts of extensions have the
+   arithmetic of <productname>PostgreSQL</productname>, too.
+  </para>
+
+  <para>
+   In SQL, <literal>a OPERATOR(pg_catalog.+) b</literal> is an addition of
+   integers.  Views and other objects that contain one are shown like this.
+   They keep their meaning in a dump and with <application>pg_upgrade</application>.
+   Make the dump with the <application>pg_dump</application> of this version, as
+   those of older versions don't say which arithmetic is meant.
+  </para>
+
+  <para>
+   An index on <literal>(a + 1)</literal> that contains integers, because an older
+   version has created it or the setting below was <literal>postgres</literal>, is
+   still used for the comparisons <literal>=</literal>, <literal>&lt;</literal>,
+   <literal>&lt;=</literal>, <literal>&gt;</literal>, <literal>&gt;=</literal> and
+   <literal>BETWEEN</literal>, such as <literal>a + 1 = 5</literal>, and for joins.
+   It isn't used for <literal>a + 1 IN (5, 6)</literal>, <literal>a + 1 IS
+   NULL</literal>, <literal>ORDER BY a + 1</literal> and <literal>MAX(a +
+   1)</literal>, nor is one on <literal>ABS(a)</literal> for any condition.  The
+   results are the same, only slower, but <literal>INSERT ... ON CONFLICT ((a +
+   1))</literal> raises an error.  A partial index whose condition contains such
+   arithmetic and extended statistics on it aren't used either.  A
+   <literal>CHECK</literal> constraint, a default or a view keeps calculating with
+   integers, so that <literal>CHECK (a + 1 &gt; 0)</literal> raises an error for
+   the largest integer as before, and the planner doesn't exclude a table because
+   of such a constraint.  Create these objects again if that matters.  An index
+   that was created with Oracle's arithmetic isn't used at all if the setting is
+   <literal>postgres</literal>.
+  </para>
+
+  <para>
+   If a column of a view is the result of such an arithmetic, and the view was
+   created by an older version, <command>CREATE OR REPLACE VIEW</command> with the
+   same query fails with <literal>cannot change data type of view
+   column</literal>.  Use <command>DROP VIEW</command> first.  A function that
+   returns a set of integers with <literal>RETURN QUERY SELECT a + 1</literal>
+   in PL/iSQL, which <productname>Oracle</productname> doesn't have, needs a cast:
+   <literal>CAST(a + 1 AS int4)</literal>.
+  </para>
+
+  <para>
+   Calculating with <type>NUMBER</type> takes longer.  In our measurements,
+   <literal>SELECT SUM(a + 1)</literal> over a million rows took 0.10 seconds
+   instead of 0.03, and a loop of PL/iSQL that executes a small statement with
+   such an arithmetic took 15 to 40 percent longer.
+  </para>
+
+  <para>
+   With <xref linkend="guc-ivorysql-integer-types"/> =
+   <literal>postgres</literal>, the result is an integer as in
+   <productname>PostgreSQL</productname>.
+  </para>
+ </sect2>
+
  <sect2 id="ivorysql-ora-aggregates">
   <title>Aggregate and Analytic Functions</title>
 

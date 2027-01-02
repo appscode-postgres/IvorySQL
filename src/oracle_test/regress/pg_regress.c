@@ -113,6 +113,7 @@ static _stringlist *loadextension = NULL;
 static int	max_connections = 0;
 static int	max_concurrent_tests = 0;
 static char *encoding = NULL;
+static char *integer_types = "postgres";
 static _stringlist *schedulelist = NULL;
 static _stringlist *extra_tests = NULL;
 static char *temp_instance = NULL;
@@ -2057,8 +2058,10 @@ create_database(const char *dbname)
 					 "ALTER DATABASE \"%s\" SET lc_time TO 'C';"
 					 "ALTER DATABASE \"%s\" SET bytea_output TO 'hex';"
 					 "ALTER DATABASE \"%s\" SET timezone_abbreviations TO 'Default';"
-					 "ALTER DATABASE \"%s\" SET ivorysql.expression_names TO 'postgres';",
-					 dbname, dbname, dbname, dbname, dbname, dbname, dbname);
+					 "ALTER DATABASE \"%s\" SET ivorysql.expression_names TO 'postgres';"
+					 "ALTER DATABASE \"%s\" SET ivorysql.integer_types TO '%s';",
+					 dbname, dbname, dbname, dbname, dbname, dbname, dbname, dbname,
+					 integer_types);
 	psql_end_command(buf, "postgres");
 
 	/*
@@ -2112,6 +2115,8 @@ help(void)
 	printf(_("      --encoding=ENCODING       use ENCODING as the encoding\n"));
 	printf(_("      --expecteddir=DIR         take expected files from DIR (default \".\")\n"));
 	printf(_("  -h, --help                    show this help, then exit\n"));
+	printf(_("      --integer-types=VALUE     set ivorysql.integer_types in the databases\n"));
+	printf(_("                                (default \"postgres\")\n"));
 	printf(_("      --inputdir=DIR            take input files from DIR (default \".\")\n"));
 	printf(_("      --launcher=CMD            use CMD as launcher of psql\n"));
 	printf(_("      --load-extension=EXT      load the named extension before running the\n"));
@@ -2175,6 +2180,7 @@ regression_main(int argc, char *argv[],
 		{"config-auth", required_argument, NULL, 24},
 		{"max-concurrent-tests", required_argument, NULL, 25},
 		{"expecteddir", required_argument, NULL, 26},
+		{"integer-types", required_argument, NULL, 27},
 		{NULL, 0, NULL, 0}
 	};
 
@@ -2304,6 +2310,9 @@ regression_main(int argc, char *argv[],
 				break;
 			case 26:
 				expecteddir = pg_strdup(optarg);
+				break;
+			case 27:
+				integer_types = pg_strdup(optarg);
 				break;
 			default:
 				/* getopt_long already emitted a complaint */

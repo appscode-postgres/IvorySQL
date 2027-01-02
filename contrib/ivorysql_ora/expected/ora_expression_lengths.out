@@ -146,9 +146,9 @@ CREATE TABLE el_10 AS WITH RECURSIVE q(a, b, c, d, n) AS (
   SELECT a, a, b, d, n + 1 FROM q WHERE n < 3)
 SELECT a, b, c, d, n FROM q;
 SELECT el_columns('el_10') FROM dual;
-                         el_columns                         
-------------------------------------------------------------
- a raw(10), b raw(10), c raw(10), d timestamp(3), n integer
+                        el_columns                         
+-----------------------------------------------------------
+ a raw(10), b raw(10), c raw(10), d timestamp(3), n number
 (1 row)
 
 SELECT a, b, c, d FROM el_10 ORDER BY n;
@@ -166,9 +166,9 @@ CREATE TABLE el_11 AS WITH RECURSIVE q(a, b, c, d, e, f, g, h, n) AS (
   SELECT b, c, d, e, f, g, hextoraw('0102030405060708'), h || n, n + 1 FROM q WHERE n < 9)
 SELECT a, b, g, h, n FROM q;
 SELECT el_columns('el_11') FROM dual;
-                  el_columns                   
------------------------------------------------
- a raw, b raw, g raw(8), h varchar2, n integer
+                  el_columns                  
+----------------------------------------------
+ a raw, b raw, g raw(8), h varchar2, n number
 (1 row)
 
 SELECT a, b, g, h FROM el_11 ORDER BY n;

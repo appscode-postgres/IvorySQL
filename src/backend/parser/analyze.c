@@ -3503,6 +3503,13 @@ transformOraRecursiveTerm(ParseState *pstate, SelectStmt *stmt,
 											  "UNION", NULL);
 					typmod = -1;
 				}
+				else if (rtype == NUMBEROID &&
+						 (type == INT2OID || type == INT4OID || type == INT8OID))
+				{
+					/* arithmetic has made it a number */
+					type = NUMBEROID;
+					typmod = -1;
+				}
 				else if (rtype == type && exprTypmod(rexpr) != typmod)
 					typmod = select_common_typmod(pstate,
 												  list_make2(lexpr, rexpr),
