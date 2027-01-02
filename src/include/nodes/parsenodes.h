@@ -2466,6 +2466,8 @@ typedef struct SelectStmt
 	Node	   *limitOffset;	/* # of result tuples to skip */
 	Node	   *limitCount;		/* # of result tuples to return */
 	LimitOption limitOption;	/* limit type */
+	bool		offsetRows;		/* OFFSET n ROWS in Oracle mode? */
+	bool		fetchRows;		/* FETCH FIRST n ROWS in Oracle mode? */
 	List	   *lockingClause;	/* FOR UPDATE (list of LockingClause's) */
 	WithClause *withClause;		/* WITH clause */
 

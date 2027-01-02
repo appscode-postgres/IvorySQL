@@ -8166,7 +8166,7 @@ add_foreign_final_paths(PlannerInfo *root, RelOptInfo *input_rel,
 	 * a remote-version check (without accessing the remote server), disable
 	 * pushing the FETCH clause for now.
 	 */
-	if (parse->limitOption == LIMIT_OPTION_WITH_TIES)
+	if (parse->limitOption != LIMIT_OPTION_COUNT)
 		return;
 
 	/*

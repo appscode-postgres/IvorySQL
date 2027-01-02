@@ -133,6 +133,8 @@ static char *litbufdup(ora_core_yyscan_t yyscanner);
 static bool is_json_path_operator(const char *p, char c);
 static unsigned char unescape_single_char(unsigned char c, ora_core_yyscan_t yyscanner);
 static int	process_integer_literal(const char *token, YYSTYPE *lval, int base);
+static int	number_before_word(const char *text, ora_core_yyscan_t yyscanner);
+static int	process_number_before_word(const char *text, int len, YYSTYPE *lval);
 static void addunicode(char32_t c, yyscan_t yyscanner);
 
 #define yyerror(msg)  ora_scanner_yyerror(msg, yyscanner)
@@ -449,6 +451,10 @@ param			\${decinteger}
  *
  * Also disallow strings matched by numeric_junk, real_junk and param_junk
  * for consistency.
+ *
+ * In Oracle, though, a word can follow a number without a space, as in "1as x".
+ * So we only complain if the word can't be one of its own, or if it looks like
+ * a wrong hexadecimal, octal or binary integer.  See number_before_word().
  */
 integer_junk   {decinteger}{identifier}
 numeric_junk   {numeric}{identifier}
@@ -1243,21 +1249,24 @@ other			.
 						yylval->str = pstrdup(yytext);
 						return IDENT;
 					}
-					yyerror("trailing junk after numeric literal");
+					yyless(number_before_word(yytext, yyscanner));
+					return process_number_before_word(yytext, yyleng, yylval);
 				}
 {numeric_junk}	{
 					SET_YYLLOC();
 					/* the caller complains, without showing the password */
 					if (yyextra->special_token == ORA_TOKEN_PASSWORD)
 						return FCONST;
-					yyerror("trailing junk after numeric literal");
+					yyless(number_before_word(yytext, yyscanner));
+					return process_number_before_word(yytext, yyleng, yylval);
 				}
 {real_junk}		{
 					SET_YYLLOC();
 					/* the caller complains, without showing the password */
 					if (yyextra->special_token == ORA_TOKEN_PASSWORD)
 						return FCONST;
-					yyerror("trailing junk after numeric literal");
+					yyless(number_before_word(yytext, yyscanner));
+					return process_number_before_word(yytext, yyleng, yylval);
 				}
 
 {identifier}	{
@@ -1564,6 +1573,84 @@ litbufdup(ora_core_yyscan_t yyscanner)
 	memcpy(new, yyextra->literalbuf, llen);
 	new[llen] = '\0';
 	return new;
+}
+
+/* Skip decimal digits with single underscores between them */
+static int
+skip_digits(const char *text, int pos)
+{
+	while (isdigit((unsigned char) text[pos]) ||
+		   (text[pos] == '_' && pos > 0 &&
+			isdigit((unsigned char) text[pos - 1]) &&
+			isdigit((unsigned char) text[pos + 1])))
+		pos++;
+	return pos;
+}
+
+/*
+ * number_before_word
+ *		Find the end of a number that is followed by a word without a space
+ *
+ * As in Oracle, the number is as long as possible: 1dx is the BINARY_DOUBLE 1d
+ * and the word x, and 1else is the number 1 and the word else.
+ */
+static int
+number_before_word(const char *text, ora_core_yyscan_t yyscanner)
+{
+	int			pos = skip_digits(text, 0);
+	int			end;
+	char		next = text[pos];
+
+	if (pos == 1 && text[0] == '0')
+	{
+		end = pos + (text[pos + 1] == '_' ? 2 : 1);
+		if (((next == 'x' || next == 'X') &&
+			 isxdigit((unsigned char) text[end])) ||
+			((next == 'o' || next == 'O') &&
+			 text[end] >= '0' && text[end] <= '7') ||
+			((next == 'b' || next == 'B') &&
+			 (text[end] == '0' || text[end] == '1')))
+			yyerror("trailing junk after numeric literal");
+	}
+
+	if (text[pos] == '.')
+		pos = skip_digits(text, pos + 1);
+	if (text[pos] == 'e' || text[pos] == 'E')
+	{
+		end = pos + 1;
+		if (text[end] == '+' || text[end] == '-')
+			end++;
+		if (isdigit((unsigned char) text[end]))
+			pos = skip_digits(text, end);
+	}
+	if (text[pos] != '\0' && strchr("fFdD", text[pos]) != NULL)
+		pos++;
+
+	if (text[pos] == '_')
+		yyerror("trailing junk after numeric literal");
+	return pos;
+}
+
+/* Return the token for what number_before_word() has found */
+static int
+process_number_before_word(const char *text, int len, YYSTYPE *lval)
+{
+	if (strchr("fF", text[len - 1]) != NULL)
+	{
+		lval->str = pnstrdup(text, len - 1);
+		return BFCONST;
+	}
+	if (strchr("dD", text[len - 1]) != NULL)
+	{
+		lval->str = pnstrdup(text, len - 1);
+		return BDCONST;
+	}
+	if (strpbrk(text, ".eE") != NULL)
+	{
+		lval->str = pstrdup(text);
+		return FCONST;
+	}
+	return process_integer_literal(text, lval, 10);
 }
 
 /*

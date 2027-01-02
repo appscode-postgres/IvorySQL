@@ -6882,7 +6882,7 @@ get_select_query_def(Query *query, deparse_context *context)
 	}
 	if (query->limitCount != NULL)
 	{
-		if (query->limitOption == LIMIT_OPTION_WITH_TIES)
+		if (query->limitOption != LIMIT_OPTION_COUNT)
 		{
 			/*
 			 * The limitCount arg is a c_expr, so it needs parens. Simple
@@ -6897,7 +6897,11 @@ get_select_query_def(Query *query, deparse_context *context)
 			appendStringInfoChar(buf, '(');
 			get_rule_expr(query->limitCount, context, false);
 			appendStringInfoChar(buf, ')');
-			appendStringInfoString(buf, " ROWS WITH TIES");
+			if (LIMIT_OPTION_IS_PERCENT(query->limitOption))
+				appendStringInfoString(buf, " PERCENT");
+			appendStringInfoString(buf,
+								   LIMIT_OPTION_HAS_TIES(query->limitOption) ?
+								   " ROWS WITH TIES" : " ROWS ONLY");
 		}
 		else
 		{

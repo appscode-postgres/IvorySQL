@@ -1913,6 +1913,8 @@ simplify_EXISTS_query(PlannerInfo *root, Query *query)
 	 * of writing EXISTS(SELECT ... LIMIT 1) as an optimization.  If there's a
 	 * LIMIT with anything else as argument, though, we can't simplify.
 	 */
+	if (LIMIT_OPTION_IS_PERCENT(query->limitOption))
+		return false;
 	if (query->limitCount)
 	{
 		/*

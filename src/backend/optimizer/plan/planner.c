@@ -3382,6 +3382,13 @@ preprocess_limit(PlannerInfo *root, double tuple_fraction,
 	 * Try to obtain the clause values.  We use estimate_expression_value
 	 * primarily because it can sometimes do something useful with Params.
 	 */
+	if (LIMIT_OPTION_IS_PERCENT(parse->limitOption))
+	{
+		/* We have to count all the rows first */
+		*count_est = -1;
+		*offset_est = -1;
+		return 0.0;
+	}
 	if (parse->limitCount)
 	{
 		est = estimate_expression_value(root, parse->limitCount);
@@ -3556,6 +3563,10 @@ bool
 limit_needed(Query *parse)
 {
 	Node	   *node;
+
+	/* NULL percent are no rows */
+	if (LIMIT_OPTION_IS_PERCENT(parse->limitOption))
+		return true;
 
 	node = parse->limitCount;
 	if (node)

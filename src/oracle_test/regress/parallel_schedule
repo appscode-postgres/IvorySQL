@@ -444,3 +444,8 @@ test: ora_nested_aggregate
 # The numbers of lines in error messages and USER_SOURCE
 # ----------
 test: ora_source_lines
+
+# ----------
+# OFFSET ... FETCH, and numbers directly before a word
+# ----------
+test: ora_fetch

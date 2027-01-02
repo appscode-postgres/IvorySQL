@@ -707,7 +707,7 @@ SELECT id, (WITH a AS (SELECT name FROM regress_sort b WHERE b.id > x.id) SELECT
  9  | aa9
  10 | aa10
  11 | aa11
- 12 | aa12
+ 12 | 
 (12 rows)
 
 SELECT x.id, l.name FROM regress_sort x, LATERAL (SELECT DISTINCT y.name FROM regress_sort y WHERE y.id > x.id + 8 ORDER BY y.name FETCH FIRST 1 ROWS ONLY) l ORDER BY x.id;

@@ -2295,10 +2295,10 @@ transformSelectStmt(ParseState *pstate, SelectStmt *stmt,
 	/* transform LIMIT */
 	qry->limitOffset = transformLimitClause(pstate, stmt->limitOffset,
 											EXPR_KIND_OFFSET, "OFFSET",
-											stmt->limitOption);
+											stmt->limitOption, stmt->offsetRows);
 	qry->limitCount = transformLimitClause(pstate, stmt->limitCount,
 										   EXPR_KIND_LIMIT, "LIMIT",
-										   stmt->limitOption);
+										   stmt->limitOption, stmt->fetchRows);
 	qry->limitOption = stmt->limitOption;
 
 	/* transform window clauses after we have seen all window functions */
@@ -2533,10 +2533,10 @@ transformValuesClause(ParseState *pstate, SelectStmt *stmt)
 
 	qry->limitOffset = transformLimitClause(pstate, stmt->limitOffset,
 											EXPR_KIND_OFFSET, "OFFSET",
-											stmt->limitOption);
+											stmt->limitOption, stmt->offsetRows);
 	qry->limitCount = transformLimitClause(pstate, stmt->limitCount,
 										   EXPR_KIND_LIMIT, "LIMIT",
-										   stmt->limitOption);
+										   stmt->limitOption, stmt->fetchRows);
 	qry->limitOption = stmt->limitOption;
 
 	if (stmt->lockingClause)
@@ -2791,10 +2791,10 @@ transformSetOperationStmt(ParseState *pstate, SelectStmt *stmt)
 
 	qry->limitOffset = transformLimitClause(pstate, limitOffset,
 											EXPR_KIND_OFFSET, "OFFSET",
-											stmt->limitOption);
+											stmt->limitOption, stmt->offsetRows);
 	qry->limitCount = transformLimitClause(pstate, limitCount,
 										   EXPR_KIND_LIMIT, "LIMIT",
-										   stmt->limitOption);
+										   stmt->limitOption, stmt->fetchRows);
 	qry->limitOption = stmt->limitOption;
 
 	qry->rtable = pstate->p_rtable;
@@ -5053,6 +5053,13 @@ CheckSelectLocking(Query *qry, LockClauseStrength strength)
 {
 	Assert(strength != LCS_NONE);	/* else caller error */
 
+	if (LIMIT_OPTION_IS_PERCENT(qry->limitOption))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+		/*------
+		  translator: %s is a SQL row locking clause such as FOR UPDATE */
+				 errmsg("%s is not allowed with FETCH ... PERCENT",
+						LCS_asString(strength))));
 	if (qry->setOperations)
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),

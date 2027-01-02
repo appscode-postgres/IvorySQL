@@ -3184,6 +3184,45 @@ transformWhereClause(ParseState *pstate, Node *clause,
 
 
 /*
+ * ora_row_limit
+ *		Apply Oracle's rules to the numbers in OFFSET n ROWS and FETCH n ROWS
+ *
+ * A negative number is the same as 0, and with NULL there are no rows.
+ */
+static Node *
+ora_row_limit(Node *qual, bool is_offset)
+{
+	Node	   *value = eval_const_expressions(NULL, copyObject(qual));
+	Const	   *zero = makeConst(INT8OID, -1, InvalidOid, sizeof(int64),
+								 Int64GetDatum(0), false, true);
+	Const	   *max = makeConst(INT8OID, -1, InvalidOid, sizeof(int64),
+								Int64GetDatum(PG_INT64_MAX), false, true);
+	CoalesceExpr *coalesce;
+	MinMaxExpr *greatest;
+
+	if (IsA(value, Const))
+	{
+		if (((Const *) value)->constisnull)
+			return (Node *) (is_offset ? max : zero);
+		if (DatumGetInt64(((Const *) value)->constvalue) < 0)
+			return (Node *) zero;
+		return qual;
+	}
+
+	coalesce = makeNode(CoalesceExpr);
+	coalesce->coalescetype = INT8OID;
+	coalesce->args = list_make2(qual, is_offset ? max : copyObject(zero));
+	coalesce->location = -1;
+
+	greatest = makeNode(MinMaxExpr);
+	greatest->minmaxtype = INT8OID;
+	greatest->op = IS_GREATEST;
+	greatest->args = list_make2(coalesce, zero);
+	greatest->location = -1;
+	return (Node *) greatest;
+}
+
+/*
  * transformLimitClause -
  *	  Transform the expression and make sure it is of type bigint.
  *	  Used for LIMIT and allied clauses.
@@ -3196,9 +3235,11 @@ transformWhereClause(ParseState *pstate, Node *clause,
 Node *
 transformLimitClause(ParseState *pstate, Node *clause,
 					 ParseExprKind exprKind, const char *constructName,
-					 LimitOption limitOption)
+					 LimitOption limitOption, bool oraRows)
 {
 	Node	   *qual;
+	bool		percent = exprKind == EXPR_KIND_LIMIT &&
+		LIMIT_OPTION_IS_PERCENT(limitOption);
 
 	if (clause == NULL)
 		return NULL;
@@ -3210,10 +3251,14 @@ transformLimitClause(ParseState *pstate, Node *clause,
 	{
 		if (OraIsUntypedParam(qual))
 			qual = OraParamToNumber(pstate, qual);
-		qual = OraTruncateToInt8(pstate, qual);
+		if (!percent)
+			qual = OraTruncateToInt8(pstate, qual);
 	}
 
-	qual = coerce_to_specific_type(pstate, qual, INT8OID, constructName);
+	qual = coerce_to_specific_type(pstate, qual, percent ? NUMERICOID : INT8OID,
+								   constructName);
+	if (oraRows && !percent)
+		qual = ora_row_limit(qual, exprKind == EXPR_KIND_OFFSET);
 
 	/* LIMIT can't refer to any variables of the current query */
 	checkExprIsVarFree(pstate, qual, constructName);
@@ -3224,7 +3269,8 @@ transformLimitClause(ParseState *pstate, Node *clause,
 	 * inside an expression -- but this protects ruleutils against emitting an
 	 * unadorned NULL that's not accepted back by the grammar.
 	 */
-	if (exprKind == EXPR_KIND_LIMIT && limitOption == LIMIT_OPTION_WITH_TIES &&
+	if (!oraRows &&
+		exprKind == EXPR_KIND_LIMIT && limitOption == LIMIT_OPTION_WITH_TIES &&
 		IsA(clause, A_Const) && castNode(A_Const, clause)->isnull)
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_ROW_COUNT_IN_LIMIT_CLAUSE),

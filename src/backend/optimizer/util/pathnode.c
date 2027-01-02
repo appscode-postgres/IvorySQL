@@ -3846,10 +3846,20 @@ create_limit_path(PlannerInfo *root, RelOptInfo *rel,
 	/*
 	 * Adjust the output rows count and costs according to the offset/limit.
 	 */
-	adjust_limit_rows_costs(&pathnode->path.rows,
-							&pathnode->path.startup_cost,
-							&pathnode->path.total_cost,
-							offset_est, count_est);
+	if (LIMIT_OPTION_IS_PERCENT(limitOption))
+	{
+		/* All the rows are read first, and then the wanted ones again */
+		pathnode->path.startup_cost = subpath->total_cost +
+			cpu_tuple_cost * subpath->rows;
+		pathnode->path.rows = clamp_row_est(subpath->rows * 0.10);
+		pathnode->path.total_cost = pathnode->path.startup_cost +
+			cpu_operator_cost * pathnode->path.rows;
+	}
+	else
+		adjust_limit_rows_costs(&pathnode->path.rows,
+								&pathnode->path.startup_cost,
+								&pathnode->path.total_cost,
+								offset_est, count_est);
 
 	return pathnode;
 }

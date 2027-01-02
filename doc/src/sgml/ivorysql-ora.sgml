@@ -5909,6 +5909,52 @@ SELECT MAX(SUM(sal)), COUNT(*) FROM emp GROUP BY deptno;
   </para>
  </sect2>
 
+ <sect2 id="ivorysql-ora-fetch">
+  <title>OFFSET and FETCH</title>
+
+  <para>
+   In Oracle mode, the numbers in <literal>OFFSET
+   <replaceable>n</replaceable> ROWS</literal> and <literal>FETCH FIRST
+   <replaceable>n</replaceable> ROWS</literal> can be expressions without
+   parentheses, and the rules of <productname>Oracle</productname> apply to them:
+   a fraction is ignored, a negative number is the same as 0, and with a null
+   value the result has no rows.  Without <literal>ORDER BY</literal>,
+   <literal>WITH TIES</literal> is the same as <literal>ONLY</literal>.
+   <literal>LIMIT <replaceable>n</replaceable></literal> and <literal>OFFSET
+   <replaceable>n</replaceable></literal> without <literal>ROWS</literal> keep the
+   rules of <productname>PostgreSQL</productname>.
+  </para>
+
+  <para>
+   There is also a percentage:
+<programlisting>
+SELECT name FROM emp ORDER BY sal DESC
+  OFFSET 10 ROWS FETCH NEXT 5 PERCENT ROWS WITH TIES;
+</programlisting>
+   This means 5 percent of all rows, including those that
+   <literal>OFFSET</literal> skips, rounded up.  All rows are calculated and kept
+   to count them, in memory or in a temporary file, so this is not faster than
+   the query without <literal>FETCH</literal>.  It can't be combined with
+   <literal>FOR UPDATE</literal>.  A view with a percentage can only be created
+   from its definition on the <productname>Oracle</productname> port.
+  </para>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-number-words">
+  <title>Numbers Directly before Words</title>
+
+  <para>
+   As in <productname>Oracle</productname>, no space is needed between a number
+   and the next word, as in <literal>SELECT 93as data_type</literal> or
+   <literal>id=1or id=2</literal>.  The number is as long as possible, so
+   <literal>1from</literal> is the <type>BINARY_FLOAT</type>
+   <literal>1f</literal> and the word <literal>rom</literal>, and an error in
+   most cases.  <literal>0x1F</literal>, <literal>0o17</literal>,
+   <literal>0b11</literal> and <literal>1_000</literal> are numbers, though, as in
+   <productname>PostgreSQL</productname>.
+  </para>
+ </sect2>
+
  <sect2 id="ivorysql-ora-recursive-with">
   <title>Recursive <literal>WITH</literal> queries</title>
 

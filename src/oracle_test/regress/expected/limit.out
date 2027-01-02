@@ -629,7 +629,12 @@ ERROR:  SKIP LOCKED and WITH TIES options cannot be used together
 SELECT ''::text AS two, unique1, unique2, stringu1
 		FROM onek WHERE unique1 > 50
 		FETCH FIRST 2 ROW WITH TIES;
-ERROR:  WITH TIES cannot be specified without ORDER BY clause
+ two | unique1 | unique2 | stringu1 
+-----+---------+---------+----------
+     |     147 |       0 | RFAAAA
+     |     931 |       1 | VJAAAA
+(2 rows)
+
 -- test ruleutils
 CREATE VIEW limit_thousand_v_1 AS SELECT thousand FROM onek WHERE thousand < 995
 		ORDER BY thousand FETCH FIRST 5 ROWS WITH TIES OFFSET 10;
@@ -662,8 +667,8 @@ View definition:
  LIMIT 5;
 
 CREATE VIEW limit_thousand_v_3 AS SELECT thousand FROM onek WHERE thousand < 995
-		ORDER BY thousand FETCH FIRST NULL ROWS WITH TIES;		-- fails
-ERROR:  row count cannot be null in FETCH FIRST ... WITH TIES clause
+		ORDER BY thousand FETCH FIRST NULL ROWS WITH TIES;		-- no rows in Oracle
+DROP VIEW limit_thousand_v_3;
 CREATE VIEW limit_thousand_v_3 AS SELECT thousand FROM onek WHERE thousand < 995
 		ORDER BY thousand FETCH FIRST (NULL+1) ROWS WITH TIES;
 \d+ limit_thousand_v_3
@@ -676,7 +681,7 @@ View definition:
    FROM onek
   WHERE thousand < 995
   ORDER BY thousand
- FETCH FIRST ((NULL::integer + 1)) ROWS WITH TIES;
+ FETCH FIRST ('0'::pg_catalog.int8) ROWS WITH TIES;
 
 CREATE VIEW limit_thousand_v_4 AS SELECT thousand FROM onek WHERE thousand < 995
 		ORDER BY thousand FETCH FIRST (5::bigint) ROWS WITH TIES;
@@ -704,7 +709,7 @@ View definition:
    FROM onek
   WHERE thousand < 995
   ORDER BY thousand
- LIMIT ALL;
+ LIMIT '0'::pg_catalog.int8;
 
 -- leave these views
 reset ivorysql.enable_emptystring_to_null;

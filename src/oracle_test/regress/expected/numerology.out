@@ -172,33 +172,45 @@ SELECT -0x8000000000000001;
 
 -- error cases
 SELECT 123abc;
-ERROR:  trailing junk after numeric literal at or near "123abc"
-LINE 1: SELECT 123abc;
-               ^
+ abc 
+-----
+ 123
+(1 row)
+
 SELECT 0x0o;
 ERROR:  trailing junk after numeric literal at or near "0x0o"
 LINE 1: SELECT 0x0o;
                ^
 SELECT 0.a;
-ERROR:  trailing junk after numeric literal at or near "0.a"
-LINE 1: SELECT 0.a;
-               ^
+ a 
+---
+ 0
+(1 row)
+
 SELECT 0.0a;
-ERROR:  trailing junk after numeric literal at or near "0.0a"
-LINE 1: SELECT 0.0a;
-               ^
+  a  
+-----
+ 0.0
+(1 row)
+
 SELECT .0a;
-ERROR:  trailing junk after numeric literal at or near ".0a"
-LINE 1: SELECT .0a;
-               ^
+  a  
+-----
+ 0.0
+(1 row)
+
 SELECT 0.0e1a;
-ERROR:  trailing junk after numeric literal at or near "0.0e1a"
-LINE 1: SELECT 0.0e1a;
-               ^
+ a 
+---
+ 0
+(1 row)
+
 SELECT 0.0e;
-ERROR:  trailing junk after numeric literal at or near "0.0e"
-LINE 1: SELECT 0.0e;
-               ^
+  e  
+-----
+ 0.0
+(1 row)
+
 SELECT 0.0e+a;
 ERROR:  trailing junk after numeric literal at or near "0.0e+"
 LINE 1: SELECT 0.0e+a;
@@ -212,9 +224,11 @@ ERROR:  invalid binary integer at or near "0b"
 LINE 1: SELECT 0b;
                ^
 SELECT 1b;
-ERROR:  trailing junk after numeric literal at or near "1b"
-LINE 1: SELECT 1b;
-               ^
+ b 
+---
+ 1
+(1 row)
+
 SELECT 0b0x;
 ERROR:  trailing junk after numeric literal at or near "0b0x"
 LINE 1: SELECT 0b0x;
@@ -224,9 +238,11 @@ ERROR:  invalid octal integer at or near "0o"
 LINE 1: SELECT 0o;
                ^
 SELECT 1o;
-ERROR:  trailing junk after numeric literal at or near "1o"
-LINE 1: SELECT 1o;
-               ^
+ o 
+---
+ 1
+(1 row)
+
 SELECT 0o0x;
 ERROR:  trailing junk after numeric literal at or near "0o0x"
 LINE 1: SELECT 0o0x;
@@ -236,9 +252,11 @@ ERROR:  invalid hexadecimal integer at or near "0x"
 LINE 1: SELECT 0x;
                ^
 SELECT 1x;
-ERROR:  trailing junk after numeric literal at or near "1x"
-LINE 1: SELECT 1x;
-               ^
+ x 
+---
+ 1
+(1 row)
+
 SELECT 0x0y;
 ERROR:  trailing junk after numeric literal at or near "0x0y"
 LINE 1: SELECT 0x0y;
@@ -339,9 +357,11 @@ ERROR:  trailing junk after numeric literal at or near "1_000.5_"
 LINE 1: SELECT 1_000.5_;
                ^
 SELECT 1_000.5e_1;
-ERROR:  trailing junk after numeric literal at or near "1_000.5e_1"
-LINE 1: SELECT 1_000.5e_1;
-               ^
+  e_1   
+--------
+ 1000.5
+(1 row)
+
 PREPARE p1 AS SELECT $0_1;
 ERROR:  there is no parameter $0
 LINE 1: PREPARE p1 AS SELECT $0_1;

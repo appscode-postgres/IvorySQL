@@ -2795,8 +2795,13 @@ create_limit_plan(PlannerInfo *root, LimitPath *best_path, int flags)
 	/* Limit doesn't project, so tlist requirements pass through */
 	subplan = create_plan_recurse(root, best_path->subpath, flags);
 
+	/* For a percentage, the executor reads the rows twice */
+	if (LIMIT_OPTION_IS_PERCENT(best_path->limitOption) &&
+		!IsA(subplan, Sort) && !IsA(subplan, Material))
+		subplan = materialize_finished_plan(subplan);
+
 	/* Extract information necessary for comparing rows for WITH TIES. */
-	if (best_path->limitOption == LIMIT_OPTION_WITH_TIES)
+	if (LIMIT_OPTION_HAS_TIES(best_path->limitOption))
 	{
 		Query	   *parse = root->parse;
 		ListCell   *l;

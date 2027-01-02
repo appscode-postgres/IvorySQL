@@ -125,6 +125,8 @@ typedef struct SelectLimit
 	Node	   *limitOffset;
 	Node	   *limitCount;
 	LimitOption limitOption;
+	bool		offsetRows;		/* see SelectStmt */
+	bool		fetchRows;
 } SelectLimit;
 
 /* Private struct for the result of group_clause production */
@@ -258,6 +260,8 @@ static void insertSelectOptions(SelectStmt *stmt,
 								SelectLimit *limitClause,
 								WithClause *withClause,
 								ora_core_yyscan_t yyscanner);
+static SelectLimit *makeFetchLimit(Node *count, bool ties, bool percent);
+static LimitOption limitOptionForSort(LimitOption option, List *sortClause);
 static Node *makeSetOp(SetOperation op, bool all, Node *larg, Node *rarg);
 static ConnectByClause *addSiblingsClause(Node *connectBy, List *siblings,
 										  int location,
@@ -581,7 +585,8 @@ static char *expression_name(Node *expr, int start, int end, ora_core_yyscan_t y
 %type <ival>	import_qualification_type
 %type <importqual> import_qualification
 %type <node>	vacuum_relation
-%type <selectlimit> opt_select_limit select_limit limit_clause
+%type <selectlimit> opt_select_limit select_limit limit_clause offset_clause
+%type <boolean> only_or_ties
 
 %type <list>	parse_toplevel stmtmulti routine_body_stmt_list
 				OptTableElementList TableElementList OptInherit definition
@@ -680,8 +685,7 @@ static char *expression_name(Node *expr, int start, int end, ora_core_yyscan_t y
 				drop_type_name
 
 %type <node>	fetch_args select_limit_value
-				offset_clause select_offset_value
-				select_fetch_first_value I_or_F_const
+				select_offset_value
 %type <ival>	row_or_rows first_or_next
 
 %type <list>	OptSeqOptList SeqOptList OptParenthesizedSeqOptList
@@ -18230,12 +18234,14 @@ select_limit:
 			limit_clause offset_clause
 				{
 					$$ = $1;
-					($$)->limitOffset = $2;
+					($$)->limitOffset = ($2)->limitOffset;
+					($$)->offsetRows = ($2)->offsetRows;
 				}
 			| offset_clause limit_clause
 				{
 					$$ = $2;
-					($$)->limitOffset = $1;
+					($$)->limitOffset = ($1)->limitOffset;
+					($$)->offsetRows = ($1)->offsetRows;
 				}
 			| limit_clause
 				{
@@ -18243,12 +18249,7 @@ select_limit:
 				}
 			| offset_clause
 				{
-					SelectLimit *n = palloc_object(SelectLimit);
-
-					n->limitOffset = $1;
-					n->limitCount = NULL;
-					n->limitOption = LIMIT_OPTION_COUNT;
-					$$ = n;
+					$$ = $1;
 				}
 		;
 
@@ -18260,9 +18261,8 @@ opt_select_limit:
 limit_clause:
 			LIMIT select_limit_value
 				{
-					SelectLimit *n = palloc_object(SelectLimit);
+					SelectLimit *n = palloc0_object(SelectLimit);
 
-					n->limitOffset = NULL;
 					n->limitCount = $2;
 					n->limitOption = LIMIT_OPTION_COUNT;
 					$$ = n;
@@ -18283,50 +18283,45 @@ limit_clause:
 			 * decision about what rule reduces ROW or ROWS to the point where
 			 * we can see the ONLY token in the lookahead slot.
 			 */
-			| FETCH first_or_next select_fetch_first_value row_or_rows ONLY
+			| FETCH first_or_next a_expr row_or_rows only_or_ties
 				{
-					SelectLimit *n = palloc_object(SelectLimit);
-
-					n->limitOffset = NULL;
-					n->limitCount = $3;
-					n->limitOption = LIMIT_OPTION_COUNT;
-					$$ = n;
+					$$ = makeFetchLimit($3, $5, false);
 				}
-			| FETCH first_or_next select_fetch_first_value row_or_rows WITH TIES
+			| FETCH first_or_next a_expr IDENT row_or_rows only_or_ties
 				{
-					SelectLimit *n = palloc_object(SelectLimit);
-
-					n->limitOffset = NULL;
-					n->limitCount = $3;
-					n->limitOption = LIMIT_OPTION_WITH_TIES;
-					$$ = n;
+					checkOraWord($4, "percent", @4, yyscanner);
+					$$ = makeFetchLimit($3, $6, true);
 				}
-			| FETCH first_or_next row_or_rows ONLY
+			| FETCH first_or_next row_or_rows only_or_ties
 				{
-					SelectLimit *n = palloc_object(SelectLimit);
-
-					n->limitOffset = NULL;
-					n->limitCount = makeIntConst(1, -1);
-					n->limitOption = LIMIT_OPTION_COUNT;
-					$$ = n;
+					$$ = makeFetchLimit(makeIntConst(1, -1), $4, false);
 				}
-			| FETCH first_or_next row_or_rows WITH TIES
-				{
-					SelectLimit *n = palloc_object(SelectLimit);
+		;
 
-					n->limitOffset = NULL;
-					n->limitCount = makeIntConst(1, -1);
-					n->limitOption = LIMIT_OPTION_WITH_TIES;
-					$$ = n;
-				}
+only_or_ties:
+			ONLY									{ $$ = false; }
+			| WITH TIES								{ $$ = true; }
 		;
 
 offset_clause:
 			OFFSET select_offset_value
-				{ $$ = $2; }
+				{
+					SelectLimit *n = palloc0_object(SelectLimit);
+
+					n->limitOffset = $2;
+					n->limitOption = LIMIT_OPTION_COUNT;
+					$$ = n;
+				}
 			/* SQL:2008 syntax */
-			| OFFSET select_fetch_first_value row_or_rows
-				{ $$ = $2; }
+			| OFFSET a_expr row_or_rows
+				{
+					SelectLimit *n = palloc0_object(SelectLimit);
+
+					n->limitOffset = $2;
+					n->limitOption = LIMIT_OPTION_COUNT;
+					n->offsetRows = true;
+					$$ = n;
+				}
 		;
 
 select_limit_value:
@@ -18340,35 +18335,6 @@ select_limit_value:
 
 select_offset_value:
 			a_expr									{ $$ = $1; }
-		;
-
-/*
- * Allowing full expressions without parentheses causes various parsing
- * problems with the trailing ROW/ROWS key words.  SQL spec only calls for
- * <simple value specification>, which is either a literal or a parameter (but
- * an <SQL parameter reference> could be an identifier, bringing up conflicts
- * with ROW/ROWS). We solve this by leveraging the presence of ONLY (see above)
- * to determine whether the expression is missing rather than trying to make it
- * optional in this rule.
- *
- * c_expr covers almost all the spec-required cases (and more), but it doesn't
- * cover signed numeric literals, which are allowed by the spec. So we include
- * those here explicitly. We need FCONST as well as ICONST because values that
- * don't fit in the platform's "long", but do fit in bigint, should still be
- * accepted here. (This is possible in 64-bit Windows as well as all 32-bit
- * builds.)
- */
-select_fetch_first_value:
-			c_expr									{ $$ = $1; }
-			| '+' I_or_F_const
-				{ $$ = (Node *) makeSimpleA_Expr(AEXPR_OP, "+", NULL, $2, @1); }
-			| '-' I_or_F_const
-				{ $$ = doNegate($2, @1, yyscanner); }
-		;
-
-I_or_F_const:
-			Iconst									{ $$ = makeIntConst($1,@1); }
-			| FCONST								{ $$ = makeFloatConst($1,@1); }
 		;
 
 /* noise words */
@@ -24760,12 +24726,10 @@ PLpgSQL_Expr: opt_distinct_clause opt_target_list
 					{
 						n->limitOffset = $9->limitOffset;
 						n->limitCount = $9->limitCount;
-						if (!n->sortClause &&
-							$9->limitOption == LIMIT_OPTION_WITH_TIES)
-							ereport(ERROR,
-									(errcode(ERRCODE_SYNTAX_ERROR),
-									 errmsg("WITH TIES cannot be specified without ORDER BY clause")));
-						n->limitOption = $9->limitOption;
+						n->offsetRows = $9->offsetRows;
+						n->fetchRows = $9->fetchRows;
+						n->limitOption = limitOptionForSort($9->limitOption,
+															n->sortClause);
 					}
 					n->lockingClause = $10;
 					$$ = (Node *) n;
@@ -27123,6 +27087,35 @@ makeOrderedSetArgs(List *directargs, List *orderedargs,
 					  ndirectargs);
 }
 
+/* FETCH FIRST count [PERCENT] ROWS { ONLY | WITH TIES } */
+static SelectLimit *
+makeFetchLimit(Node *count, bool ties, bool percent)
+{
+	SelectLimit *n = palloc0_object(SelectLimit);
+
+	n->limitCount = count;
+	n->fetchRows = true;
+	if (percent)
+		n->limitOption = ties ? LIMIT_OPTION_PERCENT_WITH_TIES : LIMIT_OPTION_PERCENT;
+	else
+		n->limitOption = ties ? LIMIT_OPTION_WITH_TIES : LIMIT_OPTION_COUNT;
+	return n;
+}
+
+/* Without an ORDER BY, Oracle ignores WITH TIES */
+static LimitOption
+limitOptionForSort(LimitOption option, List *sortClause)
+{
+	if (sortClause == NIL)
+	{
+		if (option == LIMIT_OPTION_WITH_TIES)
+			return LIMIT_OPTION_COUNT;
+		if (option == LIMIT_OPTION_PERCENT_WITH_TIES)
+			return LIMIT_OPTION_PERCENT;
+	}
+	return option;
+}
+
 /* insertSelectOptions()
  * Insert ORDER BY, etc into an already-constructed SelectStmt.
  *
@@ -27176,11 +27169,7 @@ insertSelectOptions(SelectStmt *stmt,
 			ereport(ERROR,
 					(errcode(ERRCODE_SYNTAX_ERROR),
 					 errmsg("multiple limit options not allowed")));
-		if (!stmt->sortClause && limitClause->limitOption == LIMIT_OPTION_WITH_TIES)
-			ereport(ERROR,
-					(errcode(ERRCODE_SYNTAX_ERROR),
-					 errmsg("WITH TIES cannot be specified without ORDER BY clause")));
-		if (limitClause->limitOption == LIMIT_OPTION_WITH_TIES && stmt->lockingClause)
+		if (LIMIT_OPTION_HAS_TIES(limitClause->limitOption) && stmt->lockingClause)
 		{
 			ListCell   *lc;
 
@@ -27195,7 +27184,10 @@ insertSelectOptions(SelectStmt *stmt,
 									"SKIP LOCKED", "WITH TIES")));
 			}
 		}
-		stmt->limitOption = limitClause->limitOption;
+		stmt->limitOption = limitOptionForSort(limitClause->limitOption,
+											   stmt->sortClause);
+		stmt->offsetRows = limitClause->offsetRows;
+		stmt->fetchRows = limitClause->fetchRows;
 	}
 	if (withClause)
 	{

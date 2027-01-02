@@ -185,9 +185,9 @@ ALTER USER regress_cu_h LOCAL TEMPORARY TABLESPACE temp DEFAULT TABLESPACE "User
 WARNING:  tablespace "Users" does not exist, using the default tablespace
 NOTICE:  clause without effect: LOCAL TEMPORARY TABLESPACE
 ALTER USER regress_cu_h QUOTA 10X ON users;
-ERROR:  trailing junk after numeric literal at or near "10X"
+ERROR:  syntax error at or near "X"
 LINE 1: ALTER USER regress_cu_h QUOTA 10X ON users;
-                                      ^
+                                        ^
 ALTER USER regress_cu_h QUOTA 1.5 ON users;
 ERROR:  syntax error at or near "1.5"
 LINE 1: ALTER USER regress_cu_h QUOTA 1.5 ON users;

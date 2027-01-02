@@ -24,9 +24,12 @@
 #include "executor/executor.h"
 #include "executor/nodeLimit.h"
 #include "miscadmin.h"
+#include "utils/fmgrprotos.h"
+#include "utils/numeric.h"
 
 static void recompute_limits(LimitState *node);
 static int64 compute_tuples_needed(LimitState *node);
+static int64 count_percent(LimitState *node, Numeric percent);
 
 
 /* ----------------------------------------------------------------
@@ -107,7 +110,7 @@ ExecLimit(PlanState *pstate)
 				 * Tuple at limit is needed for comparison in subsequent
 				 * execution to detect ties.
 				 */
-				if (node->limitOption == LIMIT_OPTION_WITH_TIES &&
+				if (LIMIT_OPTION_HAS_TIES(node->limitOption) &&
 					node->position - node->offset == node->count - 1)
 				{
 					ExecCopySlot(node->last_slot, slot);
@@ -153,7 +156,7 @@ ExecLimit(PlanState *pstate)
 				if (!node->noCount &&
 					node->position - node->offset >= node->count)
 				{
-					if (node->limitOption == LIMIT_OPTION_COUNT)
+					if (!LIMIT_OPTION_HAS_TIES(node->limitOption))
 					{
 						node->lstate = LIMIT_WINDOWEND;
 						return NULL;
@@ -181,7 +184,7 @@ ExecLimit(PlanState *pstate)
 					 * tuple, save it to be used in subsequent WINDOWEND_TIES
 					 * processing.
 					 */
-					if (node->limitOption == LIMIT_OPTION_WITH_TIES &&
+					if (LIMIT_OPTION_HAS_TIES(node->limitOption) &&
 						node->position - node->offset == node->count - 1)
 					{
 						ExecCopySlot(node->last_slot, slot);
@@ -298,7 +301,7 @@ ExecLimit(PlanState *pstate)
 			 * previous tuple; there should be one!  Note previous tuple must
 			 * be in window.
 			 */
-			if (node->limitOption == LIMIT_OPTION_WITH_TIES)
+			if (LIMIT_OPTION_HAS_TIES(node->limitOption))
 			{
 				slot = ExecProcNode(outerPlan);
 				if (TupIsNull(slot))
@@ -379,7 +382,15 @@ recompute_limits(LimitState *node)
 		node->offset = 0;
 	}
 
-	if (node->limitCount)
+	if (LIMIT_OPTION_IS_PERCENT(node->limitOption))
+	{
+		val = ExecEvalExprSwitchContext(node->limitCount,
+										econtext,
+										&isNull);
+		node->count = isNull ? 0 : count_percent(node, DatumGetNumeric(val));
+		node->noCount = false;
+	}
+	else if (node->limitCount)
 	{
 		val = ExecEvalExprSwitchContext(node->limitCount,
 										econtext,
@@ -424,13 +435,66 @@ recompute_limits(LimitState *node)
 }
 
 /*
+ * Calculate how many rows a percentage of all rows is, rounded up.
+ *
+ * This reads all rows, and then starts again.  The planner has made sure that
+ * the subplan keeps them.
+ */
+static int64
+count_percent(LimitState *node, Numeric percent)
+{
+	PlanState  *outerPlan = outerPlanState(node);
+	EState	   *estate = node->ps.state;
+	ScanDirection direction = estate->es_direction;
+	Numeric		count;
+	int64		nrows = 0;
+
+	if (numeric_is_nan(percent))
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_ROW_COUNT_IN_LIMIT_CLAUSE),
+				 errmsg("percentage in FETCH cannot be NaN")));
+	if (DatumGetBool(DirectFunctionCall2(numeric_le, NumericGetDatum(percent),
+										 NumericGetDatum(int64_to_numeric(0)))))
+		return 0;
+	if (DatumGetBool(DirectFunctionCall2(numeric_ge, NumericGetDatum(percent),
+										 NumericGetDatum(int64_to_numeric(100)))))
+		return PG_INT64_MAX;
+
+	/* count forwards, even if a cursor starts with FETCH BACKWARD */
+	estate->es_direction = ForwardScanDirection;
+	ExecSetTupleBound(-1, outerPlan);
+	for (;;)
+	{
+		TupleTableSlot *slot = ExecProcNode(outerPlan);
+
+		if (TupIsNull(slot))
+			break;
+		nrows++;
+		CHECK_FOR_INTERRUPTS();
+	}
+	ExecReScan(outerPlan);
+	estate->es_direction = direction;
+
+	/* multiplying is exact, and dividing may not be */
+	count = DatumGetNumeric(DirectFunctionCall2(numeric_mul,
+												NumericGetDatum(int64_to_numeric(nrows)),
+												NumericGetDatum(percent)));
+	count = DatumGetNumeric(DirectFunctionCall2(numeric_mul,
+												NumericGetDatum(count),
+												NumericGetDatum(int64_div_fast_to_numeric(1, 2))));
+	return DatumGetInt64(DirectFunctionCall1(numeric_int8,
+											 DirectFunctionCall1(numeric_ceil,
+																 NumericGetDatum(count))));
+}
+
+/*
  * Compute the maximum number of tuples needed to satisfy this Limit node.
  * Return a negative value if there is not a determinable limit.
  */
 static int64
 compute_tuples_needed(LimitState *node)
 {
-	if ((node->noCount) || (node->limitOption == LIMIT_OPTION_WITH_TIES))
+	if ((node->noCount) || (LIMIT_OPTION_HAS_TIES(node->limitOption)))
 		return -1;
 	/* Note: if this overflows, we'll return a negative value, which is OK */
 	return node->count + node->offset;
@@ -474,6 +538,8 @@ ExecInitLimit(Limit *node, EState *estate, int eflags)
 	 * initialize outer plan
 	 */
 	outerPlan = outerPlan(node);
+	if (LIMIT_OPTION_IS_PERCENT(node->limitOption))
+		eflags |= EXEC_FLAG_REWIND;
 	outerPlanState(limitstate) = ExecInitNode(outerPlan, estate, eflags);
 
 	/*
@@ -503,7 +569,7 @@ ExecInitLimit(Limit *node, EState *estate, int eflags)
 	/*
 	 * Initialize the equality evaluation, to detect ties.
 	 */
-	if (node->limitOption == LIMIT_OPTION_WITH_TIES)
+	if (LIMIT_OPTION_HAS_TIES(node->limitOption))
 	{
 		TupleDesc	desc;
 		const TupleTableSlotOps *ops;
@@ -541,6 +607,15 @@ void
 ExecReScanLimit(LimitState *node)
 {
 	PlanState  *outerPlan = outerPlanState(node);
+
+	/* This has to read the rows, so leave it to the next ExecLimit() */
+	if (LIMIT_OPTION_IS_PERCENT(node->limitOption))
+	{
+		node->lstate = LIMIT_INITIAL;
+		if (outerPlan->chgParam == NULL)
+			ExecReScan(outerPlan);
+		return;
+	}
 
 	/*
 	 * Recompute limit/offset in case parameters changed, and reset the state
