@@ -5163,6 +5163,26 @@ plisql_get_subproc_prokind (FuncExpr *fexpr)
 	return subprocfunc->function->fn_prokind;
 }
 
+/*
+ * Is the function declared as DETERMINISTIC?
+ */
+bool
+plisql_subproc_is_deterministic(FuncExpr *fexpr)
+{
+	PLiSQL_function *function = (PLiSQL_function *) fexpr->parent_func;
+
+	if (fexpr->funcid < 0 || fexpr->funcid >= function->nsubprocfuncs)
+		elog(ERROR, "invalid fno %d", fexpr->funcid);
+
+	foreach_ptr(PLiSQL_subprocfunc_proper, proper,
+				function->subprocfuncs[fexpr->funcid]->properties)
+	{
+		if (proper->proper_type == FUNC_PROPER_DETERMINISTIC)
+			return true;
+	}
+	return false;
+}
+
 
 /*
  * Get the collection type of a pipelined function.  It is InvalidOid if the
