@@ -5783,6 +5783,11 @@ keep_subxact_work(TransactionState base)
 	/* The commands that are done must be seen as done */
 	CommandCounterIncrement();
 
+	/* An abort doesn't undo them any more, so they have to be committed */
+	for (s = top; s != base; s = s->parent)
+		if (s->cleanStart && AutonomousTransactionHasChanges())
+			s->cleanStart = false;
+
 	/*
 	 * Hand over the XIDs.  The array has to stay sorted.  All that are in it
 	 * are older, because a level that is not skipped has to end before the
