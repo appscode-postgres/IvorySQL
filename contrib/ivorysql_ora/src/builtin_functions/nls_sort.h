@@ -17,5 +17,7 @@
 extern bytea *ora_make_sort_key(text *arg, OraSort sort);
 extern int	ora_letter_length(const unsigned char *p, const unsigned char *end,
 							  OraSort sort);
+extern int	ora_regexp_letters(pg_wchar first, pg_wchar last, OraSort sort,
+							   const pg_wchar **result);
 
 #endif							/* NLS_SORT_H */

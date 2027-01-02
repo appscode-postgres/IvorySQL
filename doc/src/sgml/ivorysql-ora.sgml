@@ -971,7 +971,9 @@ ALTER SESSION SET NLS_SORT = BINARY;
    <literal>DISTINCT</literal> of functions with <literal>OVER</literal>:
    <literal>COUNT(*) OVER (PARTITION BY name)</literal> counts
    <literal>Anna</literal> and <literal>ANNA</literal> together if
-   <literal>NLS_SORT</literal> is <literal>BINARY_CI</literal>.  Everything else stays
+   <literal>NLS_SORT</literal> is <literal>BINARY_CI</literal>.  The functions
+   for regular expressions follow it, too, see <xref
+   linkend="ivorysql-ora-nls-regexp"/>.  Everything else stays
    as it is, unless <literal>NLS_COMP</literal> is <literal>LINGUISTIC</literal>:
    conditions such as <literal>name &lt; 'b'</literal>,
    <function>MIN</function> and <function>MAX</function>, and which strings are
@@ -1139,11 +1141,8 @@ SELECT * FROM emp WHERE name = 'm&#252;ller' OR name LIKE 'mei%';
    </listitem>
    <listitem>
     <para>
-     <literal>REGEXP_LIKE</literal> and the other functions for regular
-     expressions aren't supported yet, and raise an error with each
-     <literal>NLS_SORT</literal> other than <literal>BINARY</literal>.  So does
-     <literal>DISTINCT ON</literal>, if the sort has different strings that are
-     equal.
+     <literal>DISTINCT ON</literal> isn't supported, and raises an error, if the
+     sort has different strings that are equal.
     </para>
    </listitem>
    <listitem>
@@ -1161,6 +1160,78 @@ SELECT * FROM emp WHERE name = 'm&#252;ller' OR name LIKE 'mei%';
 CREATE INDEX emp_name_ci ON emp (NLSSORT(name, 'NLS_SORT=BINARY_CI'));
 </programlisting>
   </para>
+ </sect2>
+
+ <sect2 id="ivorysql-ora-nls-regexp">
+  <title>Regular Expressions and <literal>NLS_SORT</literal></title>
+
+  <para>
+   <function>REGEXP_LIKE</function>, <function>REGEXP_INSTR</function>,
+   <function>REGEXP_SUBSTR</function>, <function>REGEXP_REPLACE</function> and
+   <function>REGEXP_COUNT</function> follow <literal>NLS_SORT</literal> with each
+   value of <literal>NLS_COMP</literal>, as in <productname>Oracle</productname>:
+  </para>
+
+  <itemizedlist>
+   <listitem>
+    <para>
+     With a sort whose name ends in <literal>_CI</literal>, letters match in
+     either case, and with <literal>_AI</literal> also with any accent.  The
+     match parameter <literal>c</literal> switches this off, and
+     <literal>i</literal> ignores the case with each sort.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     A range contains what the sort puts between its ends.  With
+     <literal>NLS_SORT = GERMAN</literal>, <literal>[a-c]</literal> matches
+     <literal>B</literal> and <literal>&#228;</literal>, but not
+     <literal>C</literal>, which comes after <literal>c</literal>.  Ranges whose
+     ends are in the wrong order are an error, for example
+     <literal>[ -~]</literal> with some sorts.  Classes such as
+     <literal>[[:upper:]]</literal> don't depend on <literal>NLS_SORT</literal>, and
+     with <literal>NLS_SORT = BINARY</literal> ranges go by the codes of the
+     characters.
+    </para>
+    <para>
+     A client sets <literal>NLS_SORT</literal> with its language when it connects,
+     so the same query can find other rows for clients with another language.  For
+     example, <literal>REGEXP_LIKE(code, '^[a-c]$')</literal> also finds
+     <literal>B</literal> if the client is a German one.  The match parameter
+     <literal>c</literal> doesn't change what a range contains.  These don't depend
+     on the language: classes, lists of characters such as
+     <literal>[abc]</literal>, and queries after <literal>ALTER SESSION SET NLS_SORT
+     = BINARY</literal>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     Ideographs and the letters of Hangul are in the order of their codes in
+     ranges.  In databases with an encoding of several bytes other than
+     <literal>UTF8</literal>, only <acronym>ASCII</acronym> characters follow
+     <literal>NLS_SORT</literal>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     Constraints, domains, the expressions of indexes, generated columns, policies
+     and views with <literal>security_barrier</literal> always go by the codes, as
+     with <literal>NLS_SORT = BINARY</literal>, whatever the session has that
+     creates, changes or restores a table.  In
+     <productname>Oracle</productname>, a constraint follows the session that
+     changes the table.  A session with another <literal>NLS_SORT</literal> doesn't
+     use an index on <literal>REGEXP_SUBSTR(name, '[a-c]+')</literal>, since its
+     result can be another one there.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     Expressions with <literal>COLLATE</literal> and the operators of
+     <productname>PostgreSQL</productname> such as <literal>~</literal> don't depend
+     on <literal>NLS_SORT</literal> either.
+    </para>
+   </listitem>
+  </itemizedlist>
  </sect2>
 
  <sect2 id="ivorysql-ora-nls">

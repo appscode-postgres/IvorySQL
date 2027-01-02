@@ -32,6 +32,7 @@ OBJS = \
 	src/builtin_functions/ora_system_event.o \
 	src/builtin_functions/conversion_functions.o \
 	src/builtin_functions/nls_letters.o \
+	src/builtin_functions/nls_regexp.o \
 	src/builtin_functions/nls_sort.o \
 	src/builtin_functions/nls_uca.o \
 	src/builtin_functions/aggregate_functions.o \
@@ -139,6 +140,7 @@ ORA_REGRESS = \
 	nls_sort_char \
 	nls_comp \
 	nls_comp_groups \
+	nls_regexp \
 	nls_sort_languages \
 	nls_sort_multilingual \
 	ora_character_datatype_functions \

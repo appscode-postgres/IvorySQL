@@ -18,10 +18,20 @@
 #include "catalog/pg_collation.h"
 #include "common/unicode_case.h"
 #include "common/unicode_category.h"
+#include "utils/guc.h"
+#include "utils/ora_compatible.h"
+#include "utils/ora_nls.h"
 #include "utils/pg_locale.h"
 #include "utils/pg_locale_c.h"
 
 static pg_locale_t pg_regex_locale;
+
+/*
+ * NLS_SORT, which decides which letters are equal and what a range contains in
+ * the functions REGEXP_LIKE etc. of Oracle mode
+ */
+static OraSort regex_sort;
+ora_regex_letters_hook_type ora_regex_letters_hook;
 
 
 /*
@@ -48,6 +58,16 @@ pg_set_regex_collation(Oid collation)
 				 errhint("Use the COLLATE clause to set the collation explicitly.")));
 	}
 
+	/* A collation can stand for a sort; letters then have their usual classes */
+	regex_sort = ORA_SORT_BINARY;
+	if (collation != DEFAULT_COLLATION_OID && compatible_db == ORA_PARSER &&
+		ora_regex_letters_hook != NULL)
+	{
+		regex_sort = ora_collation_sort(collation);
+		if (regex_sort != ORA_SORT_BINARY)
+			collation = DEFAULT_COLLATION_OID;
+	}
+
 	locale = pg_newlocale_from_collation(collation);
 
 	if (!locale->deterministic)
@@ -56,6 +76,22 @@ pg_set_regex_collation(Oid collation)
 				 errmsg("nondeterministic collations are not supported for regular expressions")));
 
 	pg_regex_locale = locale;
+}
+
+/*
+ * Apply the options of a regexp to the sort, after pg_set_regex_collation().
+ * Returns the options, where REG_ICASE is set if some letters are equal.
+ */
+int
+pg_set_regex_sort_options(int cflags)
+{
+	if (regex_sort == ORA_SORT_BINARY)
+		return cflags;
+	if ((cflags & REG_BYCODE) != 0)
+		regex_sort = ora_sort_with_strength(regex_sort, 4);
+	else if ((cflags & REG_ICASE) != 0 && ORA_SORT_STRENGTH(regex_sort) > 2)
+		regex_sort = ora_sort_with_strength(regex_sort, 2);
+	return ORA_SORT_STRENGTH(regex_sort) <= 2 ? cflags | REG_ICASE : cflags & ~REG_ICASE;
 }
 
 /*

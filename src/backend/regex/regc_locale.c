@@ -419,6 +419,9 @@ range(struct vars *v,			/* context */
 	chr			c,
 				cc;
 
+	if (regex_sort != ORA_SORT_BINARY)
+		return sortcvec(v, a, b, cases);
+
 	if (a != b && !before(a, b))
 	{
 		ERR(REG_ERANGE);
@@ -721,6 +724,9 @@ allcases(struct vars *v,		/* context */
 	chr			lc,
 				uc;
 
+	if (regex_sort != ORA_SORT_BINARY)
+		return sortcvec(v, c, c, 1);
+
 	lc = regc_wc_tolower(c);
 	uc = regc_wc_toupper(c);
 
@@ -729,6 +735,64 @@ allcases(struct vars *v,		/* context */
 	if (lc != uc)
 		addchr(cv, uc);
 	return cv;
+}
+
+/*
+ * sortcvec - supply cvec for a range or a chr with NLS_SORT
+ */
+static struct cvec *
+sortcvec(struct vars *v,		/* context */
+		 chr a,					/* range start */
+		 chr b,					/* range end, might equal a */
+		 int cases)				/* add what equals these chrs? */
+{
+	const pg_wchar *chars;
+	int			nchars;
+	int			nranges = 1;
+	struct cvec *cv;
+
+	if (a == b && !cases)
+	{
+		cv = getcvec(v, 1, 0);
+		NOERRN();
+		addchr(cv, a);
+		return cv;
+	}
+
+	/* The chars are in the order of their codes */
+	nchars = ora_regex_letters_hook(a, b, regex_sort, &chars);
+	if (nchars < 0)
+	{
+		ERR(REG_ERANGE);
+		return NULL;
+	}
+	for (int i = 1; i < nchars; i++)
+	{
+		if (chars[i] != chars[i - 1] + 1)
+			nranges++;
+	}
+
+	cv = getcvec(v, 0, nranges);
+	NOERRN();
+	for (int i = 0, start = 0; i < nchars; i++)
+	{
+		if (i == nchars - 1 || chars[i + 1] != chars[i] + 1)
+		{
+			addrange(cv, chars[start], chars[i]);
+			start = i + 1;
+		}
+	}
+	return cv;
+}
+
+/*
+ * class_cases - do classes such as [[:lower:]] ignore the case?  Not in Oracle,
+ * if it's only NLS_SORT that does.
+ */
+static int
+class_cases(struct vars *v)
+{
+	return regex_sort == ORA_SORT_BINARY ? (v->cflags & REG_ICASE) : 0;
 }
 
 /*
@@ -758,6 +822,24 @@ static int						/* 0 for equal, nonzero for unequal */
 casecmp(const chr *x, const chr *y, /* strings to compare */
 		size_t len)				/* exact length of comparison */
 {
+	if (regex_sort != ORA_SORT_BINARY)
+	{
+		for (; len > 0; len--, x++, y++)
+		{
+			const pg_wchar *chars;
+			int			nchars;
+
+			if (*x == *y)
+				continue;
+			nchars = ora_regex_letters_hook(*x, *x, regex_sort, &chars);
+			while (nchars > 0 && chars[nchars - 1] != *y)
+				nchars--;
+			if (nchars <= 0)
+				return 1;
+		}
+		return 0;
+	}
+
 	for (; len > 0; len--, x++, y++)
 	{
 		if ((*x != *y) && (regc_wc_tolower(*x) != regc_wc_tolower(*y)))
