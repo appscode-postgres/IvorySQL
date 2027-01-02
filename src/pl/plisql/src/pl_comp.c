@@ -1767,6 +1767,26 @@ void
 add_dummy_return(PLiSQL_function * function)
 {
 	/*
+	 * In Oracle, NO_DATA_FOUND is also how a pipelined function tells that there
+	 * are no more rows.  So if a query calls the function and it doesn't handle
+	 * the exception, it ends without an error and with the rows that it has
+	 * returned so far.
+	 */
+	if (function->fn_pipelined)
+	{
+		PLiSQL_stmt_block *new;
+
+		new = palloc0_object(PLiSQL_stmt_block);
+		new->cmd_type = PLISQL_STMT_BLOCK;
+		new->stmtid = ++function->nstatements;
+		new->body = list_make1(function->action);
+		new->exceptions = palloc0_object(PLiSQL_exception_block);
+		new->exceptions->ends_rows = true;
+
+		function->action = new;
+	}
+
+	/*
 	 * If the outer block has an EXCEPTION clause, we need to make a new outer
 	 * block, since the added RETURN shouldn't act like it is inside the
 	 * EXCEPTION clause.  Likewise, if it has a label, wrap it in a new outer

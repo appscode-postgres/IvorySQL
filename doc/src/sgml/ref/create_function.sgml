@@ -825,9 +825,16 @@ SELECT * FROM TABLE(squares(CARDINALITY(squares(2))));
   </para>
 
   <para>
-   The exception <literal>NO_DATA_FOUND</literal>, if the function doesn't handle it,
-   is an error, as in other functions.  In <productname>Oracle</productname> the
-   function would just end, and the missing rows would not be noticed.
+   If a query calls a pipelined function, and the function raises the exception
+   <literal>NO_DATA_FOUND</literal> and doesn't handle it, the function ends without an
+   error, and the rows so far are its result.  This is as in
+   <productname>Oracle</productname>, where this exception is also the sign that there
+   are no more rows.  The missing rows aren't reported, for example if a
+   <command>SELECT INTO</command> in the function finds no row.  So it is better to
+   handle the exception in the function.  To find such functions, set <xref
+   linkend="guc-client-min-messages"/> to <literal>debug1</literal>, which shows a
+   message each time.  If <application>PL/iSQL</application> code calls the function
+   without a query, for example in an assignment, the exception is raised as usual.
   </para>
 
   <para>
