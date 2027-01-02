@@ -53,6 +53,7 @@
 #include "utils/conffiles.h"
 #include "utils/guc_tables.h"
 #include "utils/memutils.h"
+#include "utils/ora_compatible.h"
 #include "utils/timestamp.h"
 
 #include "executor/nodeModifyTable.h"
@@ -2581,6 +2582,24 @@ BeginReportingGUCOptions(void)
 	if (RecoveryInProgress())
 		SetConfigOption("in_hot_standby", "true",
 						PGC_INTERNAL, PGC_S_OVERRIDE);
+
+	/*
+	 * In Oracle mode, dblink and others must know the formats of Oracle's types
+	 * for dates to read their values.  PostgreSQL mode has no such types.
+	 */
+	if (database_mode == DB_ORACLE)
+	{
+		static const char *const names[] = {
+			"nls_calendar",
+			"nls_date_format",
+			"nls_date_language",
+			"nls_timestamp_format",
+			"nls_timestamp_tz_format"
+		};
+
+		for (int i = 0; i < lengthof(names); i++)
+			find_option(names[i], false, false, ERROR)->flags |= GUC_REPORT;
+	}
 
 	/* Transmit initial values of interesting variables */
 	hash_seq_init(&status, guc_hashtab);

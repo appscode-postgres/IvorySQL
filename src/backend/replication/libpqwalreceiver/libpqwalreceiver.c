@@ -299,6 +299,25 @@ libpqrcv_connect(const char *conninfo, bool replication, bool logical,
 		PQclear(res);
 	}
 
+	/* The same as for datestyle above, for the types of Oracle mode */
+	if (logical &&
+		PQparameterStatus(conn->streamConn, IVORYSQL_PARAMETER) != NULL)
+	{
+		PGresult   *res;
+
+		res = libpqsrv_exec(conn->streamConn,
+							SET_TRANSMISSION_NLS_SQL,
+							WAIT_EVENT_LIBPQWALRECEIVER_RECEIVE);
+		if (PQresultStatus(res) != PGRES_TUPLES_OK)
+		{
+			PQclear(res);
+			*err = psprintf(_("could not set the formats for dates: %s"),
+							pchomp(PQerrorMessage(conn->streamConn)));
+			goto bad_connection;
+		}
+		PQclear(res);
+	}
+
 	conn->logical = logical;
 
 	return conn;

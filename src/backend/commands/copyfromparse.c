@@ -75,6 +75,9 @@
 #include "port/pg_bswap.h"
 #include "port/simd.h"
 #include "utils/builtins.h"
+#include "utils/guc.h"
+#include "utils/ora_compatible.h"
+#include "utils/ora_nls.h"
 #include "utils/rel.h"
 #include "utils/wait_event.h"
 
@@ -938,8 +941,22 @@ NextCopyFrom(CopyFromState cstate, ExprContext *econtext,
 	MemSet(nulls, true, num_phys_attrs * sizeof(bool));
 	MemSet(cstate->defaults, false, num_phys_attrs * sizeof(bool));
 
-	/* Get one row from source */
-	if (!cstate->routine->CopyFromOneRow(cstate, econtext, values, nulls))
+	/*
+	 * Get one row from source.  Values of a publisher don't have the formats that
+	 * this session has for Oracle's types for dates.  The worker ends after an
+	 * error.
+	 */
+	if (cstate->from_publisher && database_mode == DB_ORACLE)
+	{
+		bool		found;
+
+		iso_datetime_io = ISO_DATETIME_GMT;
+		found = cstate->routine->CopyFromOneRow(cstate, econtext, values, nulls);
+		iso_datetime_io = ISO_DATETIME_OFF;
+		if (!found)
+			return false;
+	}
+	else if (!cstate->routine->CopyFromOneRow(cstate, econtext, values, nulls))
 		return false;
 
 	/*

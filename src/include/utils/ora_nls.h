@@ -12,6 +12,7 @@
 #ifndef ORA_NLS_H
 #define ORA_NLS_H
 
+#include "datatype/timestamp.h"
 #include "fmgr.h"
 #include "nodes/parsenodes.h"
 
@@ -252,6 +253,20 @@ extern char *ora_nls_number_out(char *str);
 extern void ora_nls_parse_param(const char *param, bool is_number, OraNls *result);
 extern Datum ora_nls_date_call(FunctionCallInfo fcinfo, PGFunction function);
 extern bool ora_nls_io_calendar(void);
+
+/* The values of ivorysql.iso_datetime_io */
+typedef enum
+{
+	ISO_DATETIME_OFF,
+	ISO_DATETIME_ON,
+	ISO_DATETIME_GMT,
+} IsoDatetimeIO;
+
+extern PGDLLIMPORT int iso_datetime_io;
+
+extern void ora_set_iso_datetime_io(IsoDatetimeIO value);
+extern Timestamp ora_iso_timestamp_in(const char *str, Oid type);
+extern char *ora_iso_timestamp_out(Timestamp timestamp, Oid type);
 extern Datum ora_nls_io_call(FunctionCallInfo fcinfo, PGFunction function);
 
 /* use of the settings of the session */

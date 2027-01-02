@@ -51,10 +51,10 @@
 #include "nodes/nodeFuncs.h"
 #include "optimizer/optimizer.h"
 #include "parser/parse_coerce.h"
-#include "replication/logicalworker.h"
 #include "replication/walsender.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
+#include "utils/datetime.h"
 #include "utils/fmgroids.h"
 #include "utils/guc.h"
 #include "utils/guc_hooks.h"
@@ -64,6 +64,7 @@
 #include "utils/ora_nls.h"
 #include "utils/plancache.h"
 #include "utils/syscache.h"
+#include "utils/timestamp.h"
 
 const OraNls ora_nls_default = {
 	'.', ',', &ora_base_languages[0], &ora_base_territories[0], &ora_base_territories[0], "$", "$",
@@ -1141,14 +1142,14 @@ ora_nls_date_call(FunctionCallInfo fcinfo, PGFunction function)
  *		return ora_nls_io_call(fcinfo, this function);
  *
  * Without other calendars, or if ora_nls_call() has set it already, there is
- * nothing to do.  Logical replication doesn't tell the other side which calendar
- * there is, so it always uses the Gregorian one.
+ * nothing to do.  A publisher doesn't tell the other side which calendar there
+ * is, so it always uses the Gregorian one.
  */
 bool
 ora_nls_io_calendar(void)
 {
 	return nls_calendar != ORA_GREGORIAN && ora_nls == &ora_nls_default &&
-		!am_walsender && !IsLogicalWorker();
+		!am_walsender;
 }
 
 Datum
@@ -1169,6 +1170,160 @@ ora_nls_io_call(FunctionCallInfo fcinfo, PGFunction function)
 	}
 	PG_END_TRY();
 	return result;
+}
+
+
+/* ----------
+ * Values that come from or go to another server
+ * ----------
+ */
+
+/*
+ * postgres_fdw and the like can't use the formats of the session for the text
+ * form of Oracle's types for dates, since the other server doesn't have them.
+ * With this setting, which is internal and lasts only as long as such values are
+ * converted, the input and output functions of these types ignore the formats and
+ * the calendar and do what those of PostgreSQL's types do in the ISO style.
+ * SET_TRANSMISSION_NLS_SQL gives a remote session in Oracle mode formats that fit
+ * this.
+ *
+ * To change the NLS settings instead would be too expensive, as this makes all
+ * plans invalid.
+ *
+ * TIMESTAMP WITH LOCAL TIME ZONE has no time zone in its text form.  It is that
+ * of the session with "on", and GMT with "gmt".
+ */
+int			iso_datetime_io = ISO_DATETIME_OFF;
+
+/* The caller must have begun a new nesting level for settings */
+void
+ora_set_iso_datetime_io(IsoDatetimeIO value)
+{
+	if (database_mode == DB_ORACLE && iso_datetime_io != value)
+		(void) set_config_option("ivorysql.iso_datetime_io",
+								 value == ISO_DATETIME_GMT ? "gmt" :
+								 value == ISO_DATETIME_ON ? "on" : "off",
+								 PGC_USERSET, PGC_S_SESSION,
+								 GUC_ACTION_SAVE, true, 0, false);
+}
+
+static pg_tz *
+iso_time_zone(void)
+{
+	pg_tz	   *gmt;
+
+	if (iso_datetime_io != ISO_DATETIME_GMT)
+		return session_timezone;
+	gmt = pg_tzset("GMT");
+	return gmt ? gmt : session_timezone;
+}
+
+/*
+ * The input functions.  The result hasn't been rounded to the precision of the
+ * column yet.
+ */
+Timestamp
+ora_iso_timestamp_in(const char *str, Oid type)
+{
+	Timestamp	result;
+	struct pg_tm tm;
+	fsec_t		fsec;
+	size_t		digits = strspn(str, "0123456789");
+
+	/*
+	 * A date in another format must not become a wrong one.  The functions below
+	 * read many.
+	 */
+	if (strcmp(str, "infinity") != 0 && strcmp(str, "-infinity") != 0 &&
+		(digits < 4 || str[digits] != '-' ||
+		 strspn(str + digits + 1, "0123456789") != 2 || str[digits + 3] != '-'))
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
+				 errmsg("date \"%s\" from another server is not in the ISO format", str)));
+
+	if (type == ORATIMESTAMPTZOID)
+		result = DatumGetTimestampTz(DirectFunctionCall3(timestamptz_in,
+														 CStringGetDatum(str),
+														 ObjectIdGetDatum(InvalidOid),
+														 Int32GetDatum(-1)));
+	else if (type == ORATIMESTAMPLTZOID && strpbrk(str + digits + 4, "+-") != NULL)
+	{
+		/* TIMESTAMP WITH TIME ZONE there */
+		result = DatumGetTimestampTz(DirectFunctionCall3(timestamptz_in,
+														 CStringGetDatum(str),
+														 ObjectIdGetDatum(InvalidOid),
+														 Int32GetDatum(-1)));
+	}
+	else
+		result = DatumGetTimestamp(DirectFunctionCall3(timestamp_in,
+													   CStringGetDatum(str),
+													   ObjectIdGetDatum(InvalidOid),
+													   Int32GetDatum(-1)));
+	if (TIMESTAMP_NOT_FINITE(result))
+		return result;
+
+	/* the years that Oracle's types have */
+	if (timestamp2tm(result, NULL, &tm, &fsec, NULL, NULL) != 0 ||
+		tm.tm_year > 9999 || tm.tm_year < -4712)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
+				 errmsg("ORA-01841: (full) year must be between -4713 and +9999, and not be 0")));
+
+	if (type == ORATIMESTAMPLTZOID && strpbrk(str + digits + 4, "+-") == NULL)
+	{
+		int			tz = DetermineTimeZoneOffset(&tm, iso_time_zone());
+
+		if (tm2timestamp(&tm, fsec, &tz, &result) != 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
+					 errmsg("timestamp out of range")));
+	}
+	else if (type == ORADATEOID && fsec != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
+				 errmsg("ORA-01830: date format picture ends before converting entire input string"),
+				 errdetail("DATE has no fractional seconds, but the value is \"%s\".", str)));
+	return result;
+}
+
+/*
+ * The output functions.  Unlike those of PostgreSQL's types, they always write all
+ * digits of the seconds, since a format with FF6 and BC needs them.
+ */
+char *
+ora_iso_timestamp_out(Timestamp timestamp, Oid type)
+{
+	char		buf[MAXDATELEN + 1];
+	struct pg_tm tm;
+	fsec_t		fsec;
+	int			tz;
+	pg_tz	   *zone = NULL;
+	int			year;
+	int			len;
+
+	if (TIMESTAMP_NOT_FINITE(timestamp))
+	{
+		EncodeSpecialTimestamp(timestamp, buf);
+		return pstrdup(buf);
+	}
+
+	/* a value that has its time zone in the text form can be in any */
+	if (type == ORATIMESTAMPLTZOID)
+		zone = iso_time_zone();
+	if (timestamp2tm(timestamp, zone ? &tz : NULL, &tm, &fsec, NULL, zone) != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
+				 errmsg("timestamp out of range")));
+	year = tm.tm_year > 0 ? tm.tm_year : 1 - tm.tm_year;
+	len = snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d",
+				   year, tm.tm_mon, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+	if (type != ORADATEOID)
+		len += snprintf(buf + len, sizeof(buf) - len, ".%06d", (int) fsec);
+	if (type == ORATIMESTAMPTZOID)
+		len += snprintf(buf + len, sizeof(buf) - len, "+00:00");
+	if (tm.tm_year <= 0)
+		snprintf(buf + len, sizeof(buf) - len, " BC");
+	return pstrdup(buf);
 }
 
 

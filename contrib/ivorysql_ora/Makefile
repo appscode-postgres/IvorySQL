@@ -191,7 +191,7 @@ ORA_REGRESS = \
 	dbms_db_version
 
 # for a test with CREATE EXTENSION
-EXTRA_INSTALL = contrib/tablefunc contrib/postgres_fdw contrib/pgrowlocks
+EXTRA_INSTALL = contrib/tablefunc contrib/postgres_fdw contrib/pgrowlocks contrib/dblink
 
 TAP_TESTS = 1
 
