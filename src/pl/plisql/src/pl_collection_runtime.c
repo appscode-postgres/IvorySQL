@@ -665,9 +665,20 @@ plisql_collection_array_keep_subscripts(Datum value, Datum original)
 	ArrayType  *orig;
 	CollSubscripts *subs;
 
-	if (VARATT_IS_EXTERNAL_EXPANDED(DatumGetPointer(original)) ||
-		DatumGetPointer(value) == DatumGetPointer(original))
+	if (DatumGetPointer(value) == DatumGetPointer(original))
 		return value;
+
+	if (VARATT_IS_EXTERNAL_EXPANDED(DatumGetPointer(original)))
+	{
+		ExpandedObjectHeader *eohptr = DatumGetEOHP(original);
+		bool		isnull;
+
+		if (eohptr->eoh_methods != &plisql_collection_methods ||
+			!coll_needs_subscripts((PLiSQL_expanded_collection *) eohptr))
+			return value;
+		original = plisql_collection_flatten_sql((PLiSQL_expanded_collection *) eohptr,
+												 &isnull);
+	}
 
 	orig = DatumGetArrayTypeP(original);
 	subs = array_get_subscripts(orig);
