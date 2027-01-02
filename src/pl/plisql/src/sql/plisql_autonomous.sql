@@ -1240,3 +1240,103 @@ DROP PACKAGE bind_pkg;
 DROP TYPE bind_obj;
 DROP TYPE bind_list;
 DROP TABLE bind_log;
+
+--
+-- A handler ends the routine: what was done before the error is still there, and
+-- needs a COMMIT
+--
+CREATE TABLE ta_handler (id NUMBER, t VARCHAR2(20));
+CREATE FUNCTION auto_handler (what VARCHAR2) RETURN NUMBER IS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  n NUMBER;
+BEGIN
+  IF what LIKE 'commit%' THEN
+    INSERT INTO ta_handler VALUES (1, what);
+    COMMIT;
+  END IF;
+  IF what LIKE '%insert%' THEN
+    INSERT INTO ta_handler VALUES (2, what);
+  ELSIF what LIKE '%nested%' THEN
+    BEGIN
+      BEGIN
+        INSERT INTO ta_handler VALUES (3, what);
+        n := 1 / 0;
+      EXCEPTION WHEN ZERO_DIVIDE THEN
+        n := 0;
+      END;
+      n := 1 / n;
+    EXCEPTION WHEN ZERO_DIVIDE THEN
+      n := 0;
+    END;
+  ELSIF what LIKE '%failed%' THEN
+    INSERT INTO ta_handler VALUES (4, LPAD('x', 100));
+  END IF;
+  SELECT 1 INTO n FROM dual WHERE 1 = 0;
+  RETURN n;
+EXCEPTION
+  WHEN OTHERS THEN
+    IF what LIKE '%then commit' THEN
+      COMMIT;
+    ELSIF what LIKE '%then rollback' THEN
+      ROLLBACK;
+    END IF;
+    RETURN SQLCODE;
+END;
+/
+DECLARE
+  PROCEDURE try(what VARCHAR2) IS
+  BEGIN
+    RAISE NOTICE '%: %', what, auto_handler(what);
+  EXCEPTION WHEN OTHERS THEN
+    RAISE NOTICE '%: %', what, SQLERRM;
+  END;
+BEGIN
+  try('insert');
+  try('commit, insert');
+  try('nested');
+  try('commit, nested');
+  try('nothing');
+  try('commit');
+  try('failed');
+  try('commit, failed');
+  try('insert then commit');
+  try('nested then rollback');
+END;
+/
+SELECT auto_handler('insert') FROM dual;
+SELECT * FROM ta_handler ORDER BY t, id;
+DROP FUNCTION auto_handler;
+DROP TABLE ta_handler;
+-- the same if a function that it calls has committed something
+CREATE TABLE ta_called (id NUMBER, t VARCHAR2(20));
+CREATE FUNCTION auto_called (what VARCHAR2) RETURN NUMBER IS
+BEGIN
+  INSERT INTO ta_called VALUES (1, what);
+  COMMIT;
+  IF what LIKE 'again%' THEN
+    INSERT INTO ta_called VALUES (2, what);
+  END IF;
+  IF what LIKE '%error' THEN
+    RAISE NO_DATA_FOUND;
+  END IF;
+  RETURN 0;
+END;
+/
+CREATE PROCEDURE auto_caller (what VARCHAR2) IS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  n NUMBER;
+BEGIN
+  n := auto_called(what);
+  n := 1 / n;
+EXCEPTION WHEN OTHERS THEN
+  RAISE NOTICE '%: %', what, SQLCODE;
+END;
+/
+CALL auto_caller('once');
+CALL auto_caller('once, error');
+CALL auto_caller('again');
+CALL auto_caller('again, error');
+SELECT * FROM ta_called ORDER BY t, id;
+DROP PROCEDURE auto_caller;
+DROP FUNCTION auto_called;
+DROP TABLE ta_called;

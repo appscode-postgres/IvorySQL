@@ -2939,6 +2939,14 @@ exec_exception_handler(PLiSQL_execstate * estate, PLiSQL_stmt_block * block,
 								 estate->func->fn_signature),
 				 errdetail_internal("%s\n%s", edata->message,
 									edata->context ? edata->context : "")));
+
+		/* An exception that leaves an autonomous routine rolls it back. */
+		if (estate->func->fn_is_autonomous && AutonomousTransactionHasChanges())
+		{
+			plisql_release_savepoints(estate);
+			exec_transaction(false, false);
+			renew_econtext(estate);
+		}
 		*rc = PLISQL_RC_OK;
 		return true;
 	}
