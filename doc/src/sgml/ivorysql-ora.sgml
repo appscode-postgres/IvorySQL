@@ -1013,8 +1013,10 @@ SELECT 1.5 || '', TO_NUMBER('1,5'), TO_CHAR(DATE '2026-12-02', 'DD MONTH') FROM 
    <function>TO_TIMESTAMP</function> and the like says something twice, both must
    agree.  The Julian day <literal>J</literal> is a whole date, and the day of the
    year <literal>DDD</literal> is one with its year.  Another year, month or day
-   beside them is an error, from <literal>ORA-01831</literal> to
-   <literal>ORA-01834</literal>.  The day of the week must be that of the date, or
+   beside them is an error, <literal>ORA-01831</literal>,
+   <literal>ORA-01833</literal> or <literal>ORA-01834</literal>, and
+   <literal>J</literal> and <literal>DDD</literal> can't be in the same format
+   (<literal>ORA-01811</literal>).  The day of the week must be that of the date, or
    else there is the error <literal>ORA-01835</literal>; without a date, this is the
    first day of the current month.  The seconds of the day
    <literal>SSSSS</literal> must fit the hour, minute and second, see the errors
@@ -1263,21 +1265,25 @@ SELECT TO_CHAR(DATE '2026-01-02', 'DD Month YYYY', 'NLS_CALENDAR = ''English Hij
      <para>
       The format element <literal>EE</literal> is the era, and
       <literal>E</literal> its abbreviation, which is a letter for the Japanese
-      eras.  In <function>TO_DATE</function>, a Japanese date needs the era and
-      the year, and the date must be in this era.  Calendars without eras raise
-      an error.
+      eras.  In <function>TO_DATE</function>, a Japanese year without an era is
+      one of the present era, and can be in the future.  A date must be in its
+      era.  In calendars without eras these elements are an error.
      </para>
     </listitem>
     <listitem>
      <para>
-      Format elements that don't fit a calendar are an error.  For all calendars
-      but the Gregorian one these are <literal>AD</literal>,
-      <literal>BC</literal>, <literal>CC</literal>, and the weeks and years of
-      ISO 8601.  For the calendars with months of their own they are also
-      <literal>Q</literal>, <literal>WW</literal>, <literal>W</literal>,
-      <literal>DDD</literal> and <literal>RM</literal>, and for the calendars
-      with eras, except <literal>Thai Buddha</literal>, <literal>DL</literal> and
-      <literal>DS</literal>.
+      In <function>TO_CHAR</function>, <literal>AD</literal>,
+      <literal>BC</literal>, <literal>CC</literal>, <literal>DDD</literal>,
+      <literal>WW</literal> and <literal>IW</literal> are those of the Gregorian
+      date with every calendar, while <literal>Q</literal>, <literal>W</literal>
+      and <literal>RM</literal> follow the month and the day of the calendar.
+      <literal>IYYY</literal> is the same as <literal>YYYY</literal>.  It is an
+      error in the calendars with months of their own, as are
+      <literal>Q</literal> and <literal>RM</literal> in the thirteenth month of
+      the Ethiopian one, since it isn't clear what they should be.
+      <literal>DL</literal> and <literal>DS</literal> have no era.  In
+      <function>TO_DATE</function>, all these are an error with another calendar
+      than the Gregorian one.
      </para>
     </listitem>
     <listitem>

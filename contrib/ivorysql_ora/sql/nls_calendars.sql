@@ -62,6 +62,26 @@ SELECT to_date('2461043 13 07 1447', 'J DD MM YYYY', 'NLS_CALENDAR = ''Arabic Hi
 -- summer time depends on the Gregorian date
 SELECT to_char(to_timestamp_tz('1447-07-13 12:00 Europe/Berlin', 'YYYY-MM-DD HH24:MI TZR', 'NLS_CALENDAR = ''Arabic Hijrah''') AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS winter,
   to_char(to_timestamp_tz('1448-02-02 12:00 Europe/Berlin', 'YYYY-MM-DD HH24:MI TZR', 'NLS_CALENDAR = ''Arabic Hijrah''') AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS summer FROM dual;
+-- a year without an era is one of the present one
+SELECT to_date('08-05-01', 'YY-MM-DD', 'NLS_CALENDAR = ''Japanese Imperial''') AS d,
+  to_date('0045-05-01', 'YYYY-MM-DD', 'NLS_CALENDAR = ''Japanese Imperial''') AS future FROM dual;
+-- Weeks of the year, centuries and the like are Gregorian, while quarters, weeks
+-- of the month and Roman months belong to the calendar.
+CREATE FUNCTION cal_elements(d date, calendar varchar2) RETURN varchar2 AS
+  nls varchar2(100) := 'NLS_CALENDAR = ''' || calendar || '''';
+BEGIN
+  RETURN to_char(d, 'AD CC IW WW DDD D J', nls) || ' / ' || to_char(d, 'YYYY-MM-DD Q W RM', nls);
+END;
+/
+SELECT id, cal_elements(d, 'GREGORIAN') AS greg, cal_elements(d, 'Arabic Hijrah') AS hijrah FROM cal_days WHERE id < 5 ORDER BY id;
+SELECT id, cal_elements(d, 'Persian') AS persian, cal_elements(d, 'ROC Official') AS roc FROM cal_days WHERE id < 5 ORDER BY id;
+SELECT cal_elements(DATE '-0099-06-07', 'GREGORIAN') AS greg, cal_elements(DATE '-0099-06-07', 'Thai Buddha') AS thai FROM dual;
+DROP FUNCTION cal_elements(date, varchar2);
+SELECT to_char(DATE '2027-01-01', 'YYYY IYYY IYY IY I IW', 'NLS_CALENDAR = ''Thai Buddha''') AS thai,
+  to_char(DATE '2027-01-01', 'YYYY IYYY fmIYYY IW', 'NLS_CALENDAR = ''ROC Official''') AS roc,
+  to_char(DATE '2027-01-01', 'YYYY IYYY IYY IY I IW') AS greg FROM dual;
+SELECT to_char(DATE '2026-02-03', 'DS, DL', 'NLS_CALENDAR = ''Japanese Imperial''') AS japan,
+  to_char(DATE '2026-02-03', 'DS, DL', 'NLS_CALENDAR = ''ROC Official''') AS roc FROM dual;
 -- and functions stay Gregorian
 ALTER SESSION SET NLS_CALENDAR = 'English Hijrah';
 SELECT to_char(trunc(d, 'MM'), 'DD Mon YYYY', 'NLS_CALENDAR = Gregorian') AS month, extract(year FROM d) AS y FROM cal_days WHERE id = 1;
@@ -162,14 +182,16 @@ SELECT to_date('2461043 1446', 'J YYYY', 'NLS_CALENDAR = ''Arabic Hijrah''') FRO
 SELECT to_date('2461043 01', 'J MM', 'NLS_CALENDAR = ''Arabic Hijrah''') FROM dual;
 SELECT to_date('2461043 02', 'J DD', 'NLS_CALENDAR = ''Arabic Hijrah''') FROM dual;
 SELECT to_date('H 31-05-01', 'E YY-MM-DD', 'NLS_CALENDAR = ''Japanese Imperial''') FROM dual;
-SELECT to_date('08-05-01', 'YY-MM-DD', 'NLS_CALENDAR = ''Japanese Imperial''') FROM dual;
+SELECT to_date('H 05-01', 'E MM-DD', 'NLS_CALENDAR = ''Japanese Imperial''') FROM dual;
+SELECT to_date('01-04-30', 'YY-MM-DD', 'NLS_CALENDAR = ''Japanese Imperial''') FROM dual;
 SELECT to_date('X 08-05-01', 'E YY-MM-DD', 'NLS_CALENDAR = ''Japanese Imperial''') FROM dual;
 SELECT to_char(DATE '2026-01-02', 'EE YYYY') FROM dual;
 SELECT to_char(DATE '2026-01-02', 'E YYYY', 'NLS_CALENDAR = Persian') FROM dual;
-SELECT to_char(DATE '2026-01-02', 'IW', 'NLS_CALENDAR = ''Thai Buddha''') FROM dual;
-SELECT to_char(DATE '2026-01-02', 'Q DDD', 'NLS_CALENDAR = ''Thai Buddha''') FROM dual;
-SELECT to_char(DATE '2026-01-02', 'Q', 'NLS_CALENDAR = ''Arabic Hijrah''') FROM dual;
-SELECT to_char(DATE '2026-01-02', 'DL', 'NLS_CALENDAR = ''Japanese Imperial''') FROM dual;
+SELECT to_char(DATE '2026-01-02', 'IYYY', 'NLS_CALENDAR = Persian') FROM dual;
+SELECT to_char(DATE '2026-01-02', 'IDDD', 'NLS_CALENDAR = ''Thai Buddha''') FROM dual;
+SELECT to_char(DATE '2023-09-11', 'Q', 'NLS_CALENDAR = Ethiopian') FROM dual;
+SELECT to_char(DATE '2023-09-11', 'RM', 'NLS_CALENDAR = Ethiopian') FROM dual;
+SELECT to_date('2569 1', 'YYYY Q', 'NLS_CALENDAR = ''Thai Buddha''') FROM dual;
 SELECT to_date('033 1404', 'DDD YYYY', 'NLS_CALENDAR = Persian') FROM dual;
 SELECT to_date('1404 AD', 'YYYY AD', 'NLS_CALENDAR = Persian') FROM dual;
 

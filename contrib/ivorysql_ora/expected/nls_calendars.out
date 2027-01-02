@@ -195,6 +195,62 @@ SELECT to_char(to_timestamp_tz('1447-07-13 12:00 Europe/Berlin', 'YYYY-MM-DD HH2
  2026-01-02 11:00 | 2026-07-18 10:00
 (1 row)
 
+-- a year without an era is one of the present one
+SELECT to_date('08-05-01', 'YY-MM-DD', 'NLS_CALENDAR = ''Japanese Imperial''') AS d,
+  to_date('0045-05-01', 'YYYY-MM-DD', 'NLS_CALENDAR = ''Japanese Imperial''') AS future FROM dual;
+     d      |   future   
+------------+------------
+ 2026-05-01 | 2063-05-01
+(1 row)
+
+-- Weeks of the year, centuries and the like are Gregorian, while quarters, weeks
+-- of the month and Roman months belong to the calendar.
+CREATE FUNCTION cal_elements(d date, calendar varchar2) RETURN varchar2 AS
+  nls varchar2(100) := 'NLS_CALENDAR = ''' || calendar || '''';
+BEGIN
+  RETURN to_char(d, 'AD CC IW WW DDD D J', nls) || ' / ' || to_char(d, 'YYYY-MM-DD Q W RM', nls);
+END;
+/
+SELECT id, cal_elements(d, 'GREGORIAN') AS greg, cal_elements(d, 'Arabic Hijrah') AS hijrah FROM cal_days WHERE id < 5 ORDER BY id;
+ id |                      greg                       |                     hijrah                      
+----+-------------------------------------------------+-------------------------------------------------
+ 1  | AD 21 01 01 002 6 2461043 / 2026-01-02 1 1 I    | AD 21 01 01 002 6 2461043 / 1447-07-13 3 2 VII 
+ 2  | AD 21 12 12 080 4 2460390 / 2024-03-20 1 3 III  | AD 21 12 12 080 4 2460390 / 1445-09-10 3 2 IX  
+ 3  | AD 21 37 37 254 2 2460199 / 2023-09-11 3 2 IX   | AD 21 37 37 254 2 2460199 / 1445-02-25 1 4 II  
+ 4  | AD 21 18 18 120 3 2458604 / 2019-04-30 2 5 IV   | AD 21 18 18 120 3 2458604 / 1440-08-24 3 4 VIII
+(4 rows)
+
+SELECT id, cal_elements(d, 'Persian') AS persian, cal_elements(d, 'ROC Official') AS roc FROM cal_days WHERE id < 5 ORDER BY id;
+ id |                     persian                     |                       roc                       
+----+-------------------------------------------------+-------------------------------------------------
+ 1  | AD 21 01 01 002 6 2461043 / 1404-10-12 4 2 X    | AD 21 01 01 002 6 2461043 / 0115-01-02 1 1 I   
+ 2  | AD 21 12 12 080 4 2460390 / 1403-01-01 1 1 I    | AD 21 12 12 080 4 2460390 / 0113-03-20 1 3 III 
+ 3  | AD 21 37 37 254 2 2460199 / 1402-06-20 2 3 VI   | AD 21 37 37 254 2 2460199 / 0112-09-11 3 2 IX  
+ 4  | AD 21 18 18 120 3 2458604 / 1398-02-10 1 2 II   | AD 21 18 18 120 3 2458604 / 0108-04-30 2 5 IV  
+(4 rows)
+
+SELECT cal_elements(DATE '-0099-06-07', 'GREGORIAN') AS greg, cal_elements(DATE '-0099-06-07', 'Thai Buddha') AS thai FROM dual;
+                       greg                       |                       thai                       
+--------------------------------------------------+--------------------------------------------------
+ BC -01 23 23 158 7 1685423 / 0099-06-07 2 1 VI   | BC -01 23 23 158 7 1685423 / 0445-06-07 2 1 VI  
+(1 row)
+
+DROP FUNCTION cal_elements(date, varchar2);
+SELECT to_char(DATE '2027-01-01', 'YYYY IYYY IYY IY I IW', 'NLS_CALENDAR = ''Thai Buddha''') AS thai,
+  to_char(DATE '2027-01-01', 'YYYY IYYY fmIYYY IW', 'NLS_CALENDAR = ''ROC Official''') AS roc,
+  to_char(DATE '2027-01-01', 'YYYY IYYY IYY IY I IW') AS greg FROM dual;
+         thai          |       roc        |         greg          
+-----------------------+------------------+-----------------------
+ 2570 2570 570 70 0 53 | 0116 0116 116 53 | 2027 2026 026 26 6 53
+(1 row)
+
+SELECT to_char(DATE '2026-02-03', 'DS, DL', 'NLS_CALENDAR = ''Japanese Imperial''') AS japan,
+  to_char(DATE '2026-02-03', 'DS, DL', 'NLS_CALENDAR = ''ROC Official''') AS roc FROM dual;
+             japan              |                roc                 
+--------------------------------+------------------------------------
+ 2/3/8, Tuesday, February 03, 8 | 2/3/115, Tuesday, February 03, 115
+(1 row)
+
 -- and functions stay Gregorian
 ALTER SESSION SET NLS_CALENDAR = 'English Hijrah';
 SELECT to_char(trunc(d, 'MM'), 'DD Mon YYYY', 'NLS_CALENDAR = Gregorian') AS month, extract(year FROM d) AS y FROM cal_days WHERE id = 1;
@@ -425,30 +481,31 @@ ERROR:  ORA-01833: month conflicts with Julian date
 SELECT to_date('2461043 02', 'J DD', 'NLS_CALENDAR = ''Arabic Hijrah''') FROM dual;
 ERROR:  ORA-01834: day of month conflicts with Julian date
 SELECT to_date('H 31-05-01', 'E YY-MM-DD', 'NLS_CALENDAR = ''Japanese Imperial''') FROM dual;
-ERROR:  the date is not in this era of the calendar "Japanese Imperial"
-SELECT to_date('08-05-01', 'YY-MM-DD', 'NLS_CALENDAR = ''Japanese Imperial''') FROM dual;
-ERROR:  a date of the calendar "Japanese Imperial" needs the era and the year
-HINT:  Use the format element E or EE, and one for the year.
+ERROR:  ORA-01864: the date is out of range for the current calendar
+DETAIL:  The date is not in this era of the calendar "Japanese Imperial".
+SELECT to_date('H 05-01', 'E MM-DD', 'NLS_CALENDAR = ''Japanese Imperial''') FROM dual;
+ERROR:  a date of the calendar "Japanese Imperial" with an era needs the year, too
+SELECT to_date('01-04-30', 'YY-MM-DD', 'NLS_CALENDAR = ''Japanese Imperial''') FROM dual;
+ERROR:  ORA-01864: the date is out of range for the current calendar
+DETAIL:  The date is not in this era of the calendar "Japanese Imperial".
 SELECT to_date('X 08-05-01', 'E YY-MM-DD', 'NLS_CALENDAR = ''Japanese Imperial''') FROM dual;
 ERROR:  "X 08-05-01" doesn't begin with an era of the calendar "Japanese Imperial"
 SELECT to_char(DATE '2026-01-02', 'EE YYYY') FROM dual;
 ERROR:  ORA-01821: date format not recognized
 DETAIL:  The calendar "GREGORIAN" has no eras for the format element EE.
 SELECT to_char(DATE '2026-01-02', 'E YYYY', 'NLS_CALENDAR = Persian') FROM dual;
-ERROR:  ORA-01821: date format not recognized
+ERROR:  ORA-01822: era format code is not valid with this calendar
 DETAIL:  The calendar "Persian" has no eras for the format element E.
-SELECT to_char(DATE '2026-01-02', 'IW', 'NLS_CALENDAR = ''Thai Buddha''') FROM dual;
-ERROR:  format element IW is not supported with the calendar "Thai Buddha"
-SELECT to_char(DATE '2026-01-02', 'Q DDD', 'NLS_CALENDAR = ''Thai Buddha''') FROM dual;
- to_char 
----------
- 1 002
-(1 row)
-
-SELECT to_char(DATE '2026-01-02', 'Q', 'NLS_CALENDAR = ''Arabic Hijrah''') FROM dual;
-ERROR:  format element Q is not supported with the calendar "Arabic Hijrah"
-SELECT to_char(DATE '2026-01-02', 'DL', 'NLS_CALENDAR = ''Japanese Imperial''') FROM dual;
-ERROR:  format element DL is not supported with the calendar "Japanese Imperial"
+SELECT to_char(DATE '2026-01-02', 'IYYY', 'NLS_CALENDAR = Persian') FROM dual;
+ERROR:  format element IYYY is not supported with the calendar "Persian"
+SELECT to_char(DATE '2026-01-02', 'IDDD', 'NLS_CALENDAR = ''Thai Buddha''') FROM dual;
+ERROR:  format element IDDD is not supported with the calendar "Thai Buddha"
+SELECT to_char(DATE '2023-09-11', 'Q', 'NLS_CALENDAR = Ethiopian') FROM dual;
+ERROR:  format element Q is not supported with the calendar "Ethiopian"
+SELECT to_char(DATE '2023-09-11', 'RM', 'NLS_CALENDAR = Ethiopian') FROM dual;
+ERROR:  format element RM is not supported with the calendar "Ethiopian"
+SELECT to_date('2569 1', 'YYYY Q', 'NLS_CALENDAR = ''Thai Buddha''') FROM dual;
+ERROR:  format element Q is not supported with the calendar "Thai Buddha"
 SELECT to_date('033 1404', 'DDD YYYY', 'NLS_CALENDAR = Persian') FROM dual;
 ERROR:  format element DDD is not supported with the calendar "Persian"
 SELECT to_date('1404 AD', 'YYYY AD', 'NLS_CALENDAR = Persian') FROM dual;
