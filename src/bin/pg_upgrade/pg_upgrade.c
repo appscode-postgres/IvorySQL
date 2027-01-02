@@ -171,6 +171,7 @@ main(int argc, char **argv)
 	 * Destructive Changes to New Cluster
 	 */
 
+	copy_nls_file();
 	copy_xact_xlog_xid();
 	set_new_cluster_char_signedness();
 

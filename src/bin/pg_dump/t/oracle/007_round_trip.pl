@@ -15,7 +15,8 @@ my $sqldir = dirname(__FILE__);
 my $tempdir = PostgreSQL::Test::Utils::tempdir;
 
 my $node = PostgreSQL::Test::Cluster->new('round_trip');
-$node->init;
+# linguistic sorts need an encoding
+$node->init(extra => [ '--encoding' => 'UTF8', '--locale' => 'C' ]);
 $node->start;
 my %port = (pg => $node->port, oracle => $node->oraport);
 
@@ -28,11 +29,15 @@ my @pg_dump_plain = (@pg_dump, '--restrict-key=test');
 sub check_database
 {
 	my ($dbname) = @_;
-	my ($stdout, $stderr) = run_command(
+	my ($stdout, $stderr);
+	IPC::Run::run(
 		[
 			'psql', '-X', '-a', '--port' => $port{oracle},
 			'--dbname' => $dbname, '--file' => "$sqldir/objects_check.sql"
-		]);
+		],
+		'>' => \$stdout,
+		'2>' => \$stderr)
+	  or die "psql failed: $stderr";
 	return "$stdout\n$stderr";
 }
 

@@ -25,6 +25,7 @@ OBJS = \
 	info.o \
 	multixact_read_v18.o \
 	multixact_rewrite.o \
+	nls_file.o \
 	number_text.o \
 	option.o \
 	parallel.o \

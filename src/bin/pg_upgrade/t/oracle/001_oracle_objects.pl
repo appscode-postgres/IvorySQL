@@ -6,29 +6,37 @@ use strict;
 use warnings FATAL => 'all';
 
 use File::Basename;
+use File::Spec;
 use PostgreSQL::Test::Cluster;
 use PostgreSQL::Test::Utils;
 use Test::More;
 
-my $sqldir = dirname(__FILE__) . '/../../../pg_dump/t/oracle';
+# an absolute path, since the current directory changes below
+my $sqldir = File::Spec->rel2abs(dirname(__FILE__) . '/../../../pg_dump/t/oracle');
 my $tempdir = PostgreSQL::Test::Utils::tempdir;
 my $mode = $ENV{PG_TEST_PG_UPGRADE_MODE} || '--copy';
 
 my $old = PostgreSQL::Test::Cluster->new('old');
-$old->init;
+# linguistic sorts need an encoding
+my @encoding = (extra => [ '--encoding' => 'UTF8', '--locale' => 'C' ]);
+$old->init(@encoding);
 $old->start;
 my $new = PostgreSQL::Test::Cluster->new('new');
-$new->init;
+$new->init(@encoding);
 
 sub check_database
 {
 	my ($node) = @_;
-	my ($stdout, $stderr) = run_command(
+	my ($stdout, $stderr);
+	IPC::Run::run(
 		[
 			'psql', '-X', '-a', '--host' => $node->host,
 			'--port' => $node->oraport, '--dbname' => 'src',
 			'--file' => "$sqldir/objects_check.sql"
-		]);
+		],
+		'>' => \$stdout,
+		'2>' => \$stderr)
+	  or die "psql failed: $stderr";
 	return "$stdout\n$stderr";
 }
 
@@ -133,6 +141,8 @@ is( $new->safe_psql(
 	'5',
 	'ROWIDs of numbered rows from the old cluster');
 my $contents = check_database($new);
+like($contents, qr/Index Scan using ling_v on ling/,
+	'a query uses the index on a linguistic sort');
 $new->stop;
 
 SKIP:
