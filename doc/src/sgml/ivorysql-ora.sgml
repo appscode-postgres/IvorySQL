@@ -3901,6 +3901,17 @@ END;
   </para>
 
   <para>
+   On the <productname>PostgreSQL</productname> port, calculations and
+   comparisons with a <type>NUMBER</type> and another exact number are those of
+   <type>NUMBER</type>, and they use the indexes of its columns.  Earlier versions
+   used <type>double precision</type> there, which has 15 digits.  Views and
+   indexes that were created on that port with an earlier version keep these
+   operators.  Create an index on an expression like <literal>(id + 1)</literal>
+   again, because new queries don't use the old one.  Create a view again if it
+   has to have all digits.
+  </para>
+
+  <para>
    There are some differences to <productname>Oracle</productname>:
   </para>
 

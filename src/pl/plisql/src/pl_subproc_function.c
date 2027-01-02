@@ -123,7 +123,10 @@ static subprocFuncCandidateList plisql_func_select_candidate(int nargs,
 															 subprocFuncCandidateList candidates);
 static subprocFuncCandidateList plisql_ora_select_candidate(int nargs,
 															const Oid *argtypes,
-															subprocFuncCandidateList candidates);
+															subprocFuncCandidateList candidates,
+															bool *ambiguous);
+static bool plisql_numbers_differ(int nargs, const Oid *argtypes,
+								  subprocFuncCandidateList candidates);
 static List *plisql_expand_and_reorder_functionargs(ParseState *pstate,
 													PLiSQL_subproc_function * subprocfunc,
 													int funcnarg, List *fargs,
@@ -1477,6 +1480,7 @@ plisql_get_subprocfunc_detail(ParseState *pstate,
 	subprocFuncCandidateList best_candidate = NULL;
 	subprocFuncCandidateList tmp_candidate;
 	int			nbest;
+	bool		ambiguous = false;
 
 	/* Initialize outputs to silence compiler warnings */
 	*funcid = InvalidOid;
@@ -1530,20 +1534,32 @@ plisql_get_subprocfunc_detail(ParseState *pstate,
 		/* Multiple candidates: select the best or error out */
 		else if (ncandidates > 1)
 		{
-			best_candidate = plisql_func_select_candidate(nargs,
-														  argtypes,
-														  current_candidates);
+			/*
+			 * The general rules prefer double precision to NUMBER, and have
+			 * no preference for NUMBER rather than VARCHAR2 if the argument
+			 * is a number of another type.
+			 */
+			if (plisql_numbers_differ(nargs, argtypes, current_candidates))
+				best_candidate = plisql_ora_select_candidate(nargs, argtypes,
+															 current_candidates,
+															 &ambiguous);
+			if (!best_candidate)
+				best_candidate = plisql_func_select_candidate(nargs,
+															  argtypes,
+															  current_candidates);
 
 			/*
 			 * If we were able to choose a best candidate, we're done.
 			 * Otherwise, ambiguous function call.
 			 */
-			if (!best_candidate)
-				elog(ERROR, "more than one functions or procedures match this call");
+			ambiguous = (best_candidate == NULL);
 		}
 		else if (ora_convert_args)
 			best_candidate = plisql_ora_select_candidate(nargs, argtypes,
-														 raw_candidates);
+														 raw_candidates,
+														 &ambiguous);
+		if (ambiguous)
+			elog(ERROR, "more than one functions or procedures match this call");
 	}
 	if (best_candidate)
 	{
@@ -2561,12 +2577,32 @@ plisql_func_select_candidate(int nargs,
 }
 
 /*
+ * Do the candidates differ in the types of parameters whose arguments are
+ * numbers?
+ */
+static bool
+plisql_numbers_differ(int nargs, const Oid *argtypes,
+					  subprocFuncCandidateList candidates)
+{
+	for (subprocFuncCandidateList c = candidates; c != NULL; c = c->next)
+	{
+		for (int i = 0; i < nargs; i++)
+		{
+			if (c->args[i] != candidates->args[i] && OraIsNumberType(argtypes[i]))
+				return true;
+		}
+	}
+	return false;
+}
+
+/*
  * Find the function that accepts the arguments after the conversions in
- * parse_ora_args.c, or return NULL if there is none.
+ * parse_ora_args.c, or return NULL if there is none or if *ambiguous is set.
  */
 static subprocFuncCandidateList
 plisql_ora_select_candidate(int nargs, const Oid *argtypes,
-							subprocFuncCandidateList candidates)
+							subprocFuncCandidateList candidates,
+							bool *ambiguous)
 {
 	subprocFuncCandidateList candidate;
 	Oid		  **declared;
@@ -2583,9 +2619,8 @@ plisql_ora_select_candidate(int nargs, const Oid *argtypes,
 	choice = OraChooseCandidate(nargs, argtypes, n, declared, NULL);
 	pfree(declared);
 
-	if (choice == ORA_CANDIDATE_AMBIGUOUS)
-		elog(ERROR, "more than one functions or procedures match this call");
-	if (choice == ORA_CANDIDATE_NONE)
+	*ambiguous = (choice == ORA_CANDIDATE_AMBIGUOUS);
+	if (choice < 0)
 		return NULL;
 
 	while (choice-- > 0)

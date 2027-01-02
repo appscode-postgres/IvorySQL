@@ -36,9 +36,7 @@
 #include "optimizer/restrictinfo.h"
 #include "parser/parse_func.h"
 #include "parser/parse_ora_args.h"
-#include "utils/guc.h"
 #include "utils/lsyscache.h"
-#include "utils/ora_compatible.h"
 #include "utils/selfuncs.h"
 
 
@@ -165,6 +163,12 @@ static IndexClause *match_opclause_to_indexcol(PlannerInfo *root,
 											   RestrictInfo *rinfo,
 											   int indexcol,
 											   IndexOptInfo *index);
+static bool is_other_numeric_type(Oid type1, Oid type2);
+static IndexClause *match_numeric_opclause_to_indexcol(PlannerInfo *root,
+													   RestrictInfo *rinfo,
+													   int indexarg,
+													   int indexcol,
+													   IndexOptInfo *index);
 static Node *match_integer_index_to_number(Node *operand, int indexcol,
 										   IndexOptInfo *index);
 static IndexClause *match_number_opclause_to_indexcol(PlannerInfo *root,
@@ -2967,6 +2971,11 @@ match_opclause_to_indexcol(PlannerInfo *root,
 			return iclause;
 		}
 
+		iclause = match_numeric_opclause_to_indexcol(root, rinfo, 0,
+													 indexcol, index);
+		if (iclause != NULL)
+			return iclause;
+
 		/*
 		 * If we didn't find a member of the index's opfamily, try the support
 		 * function for the operator's underlying function.
@@ -3007,6 +3016,11 @@ match_opclause_to_indexcol(PlannerInfo *root,
 			}
 		}
 
+		iclause = match_numeric_opclause_to_indexcol(root, rinfo, 1,
+													 indexcol, index);
+		if (iclause != NULL)
+			return iclause;
+
 		/*
 		 * If we didn't find a member of the index's opfamily, try the support
 		 * function for the operator's underlying function.
@@ -3020,10 +3034,78 @@ match_opclause_to_indexcol(PlannerInfo *root,
 											 index);
 	}
 
-	if (compatible_db == ORA_PARSER)
-		return match_number_opclause_to_indexcol(root, rinfo, indexcol, index);
+	return match_number_opclause_to_indexcol(root, rinfo, indexcol, index);
+}
 
-	return NULL;
+/*
+ * Is one of the types Oracle's NUMBER, and the other one numeric?
+ */
+static bool
+is_other_numeric_type(Oid type1, Oid type2)
+{
+	return (type1 == NUMBEROID && type2 == NUMERICOID) ||
+		(type1 == NUMERICOID && type2 == NUMBEROID);
+}
+
+/*
+ * match_numeric_opclause_to_indexcol()
+ *	  Use an index on a numeric column for a comparison of NUMBERs, and the
+ *	  other way round.
+ *
+ * The values and the order of both types are the same, but the index only
+ * supports the operators of its own type.  The caller has found out that the
+ * index column is the operand "indexarg".
+ */
+static IndexClause *
+match_numeric_opclause_to_indexcol(PlannerInfo *root, RestrictInfo *rinfo,
+								   int indexarg, int indexcol,
+								   IndexOptInfo *index)
+{
+	OpExpr	   *clause = (OpExpr *) rinfo->clause;
+	Oid			type = index->opcintype[indexcol];
+	Oid			opclass;
+	Oid			opno;
+	Oid			lefttype;
+	Oid			righttype;
+	int			strategy;
+	Node	   *args[2];
+	Expr	   *expr;
+	IndexClause *iclause;
+
+	if (index->relam != BTREE_AM_OID && index->relam != HASH_AM_OID)
+		return NULL;
+	op_input_types(clause->opno, &lefttype, &righttype);
+	if (lefttype != righttype || !is_other_numeric_type(type, lefttype))
+		return NULL;
+
+	opno = indexarg == 0 ? clause->opno : get_commutator(clause->opno);
+	opclass = GetDefaultOpClass(lefttype, BTREE_AM_OID);
+	if (!OidIsValid(opno) || !OidIsValid(opclass))
+		return NULL;
+	strategy = get_op_opfamily_strategy(opno, get_opclass_family(opclass));
+	if (strategy == 0)
+		return NULL;
+	opno = get_opfamily_member_for_cmptype(index->opfamily[indexcol],
+										   type, type, strategy);
+	if (!OidIsValid(opno))
+		return NULL;
+
+	for (int i = 0; i < 2; i++)
+		args[i] = applyRelabelType((Node *) copyObject(list_nth(clause->args,
+																i == 0 ? indexarg : 1 - indexarg)),
+								   type, -1, InvalidOid,
+								   COERCE_IMPLICIT_CAST, -1, false);
+	expr = make_opclause(opno, BOOLOID, false, (Expr *) args[0],
+						 (Expr *) args[1], InvalidOid, InvalidOid);
+	set_opfuncid((OpExpr *) expr);
+
+	iclause = makeNode(IndexClause);
+	iclause->rinfo = rinfo;
+	iclause->indexquals = list_make1(make_simple_restrictinfo(root, expr));
+	iclause->lossy = false;
+	iclause->indexcol = indexcol;
+	iclause->indexcols = NIL;
+	return iclause;
 }
 
 /*
@@ -3048,7 +3130,7 @@ match_integer_index_to_number(Node *operand, int indexcol, IndexOptInfo *index)
 
 /*
  * match_number_opclause_to_indexcol()
- *	  Use an index on integers for a comparison of NUMBERs in Oracle mode.
+ *	  Use an index on integers for a comparison of NUMBERs.
  *
  * If an integer is compared with a NUMBER, both sides are NUMBERs, and the
  * index doesn't match.  This also happens with "i = j + 1", as the result of
@@ -4248,8 +4330,13 @@ ec_member_matches_indexcol(PlannerInfo *root, RelOptInfo *rel,
 	curCollation = index->indexcollations[indexcol];
 
 	/* See match_number_opclause_to_indexcol() */
-	if (compatible_db == ORA_PARSER &&
-		match_integer_index_to_number((Node *) em->em_expr, indexcol, index))
+	if (match_integer_index_to_number((Node *) em->em_expr, indexcol, index))
+		return true;
+
+	/* See match_numeric_opclause_to_indexcol() */
+	if (is_other_numeric_type(index->opcintype[indexcol],
+							  exprType((Node *) em->em_expr)) &&
+		match_index_to_operand((Node *) em->em_expr, indexcol, index))
 		return true;
 
 	/*
