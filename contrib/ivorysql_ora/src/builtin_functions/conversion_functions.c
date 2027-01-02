@@ -677,22 +677,33 @@ inconsistent_type(Oid type)
 
 /*
  * DUMP(value [, format [, start [, length]]])
+ *
+ * For a null value, this is the word NULL.
  */
 Datum
 ora_dump(PG_FUNCTION_ARGS)
 {
-	Datum		value = PG_GETARG_DATUM(0);
+	Datum		value;
 	Oid			argtype = get_fn_expr_argtype(fcinfo->flinfo, 0);
 	Oid			type = getBaseType(argtype);
-	int			format = PG_GETARG_INT32(1);
-	int64		start = PG_GETARG_INT32(2);
-	int64		count = PG_GETARG_INT32(3);
+	int			format;
+	int64		start;
+	int64		count;
 	uint8		buffer[ORA_BYTES_MAX];
 	const uint8 *bytes;
 	int			len;
 	int			code;
 	bool		is_string;
 	StringInfoData str;
+
+	if (PG_ARGISNULL(1) || PG_ARGISNULL(2) || PG_ARGISNULL(3))
+		PG_RETURN_NULL();
+	if (PG_ARGISNULL(0))
+		PG_RETURN_TEXT_P(cstring_to_text("NULL"));
+	value = PG_GETARG_DATUM(0);
+	format = PG_GETARG_INT32(1);
+	start = PG_GETARG_INT32(2);
+	count = PG_GETARG_INT32(3);
 
 	/* a CLOB is a domain of text and becomes a VARCHAR2, as in Oracle */
 	if (argtype == BLOBOID || argtype == LONGOID || argtype == LONG_RAWOID ||
@@ -783,17 +794,10 @@ ora_hash(PG_FUNCTION_ARGS)
 		argtype == LONGOID || argtype == LONG_RAWOID)
 		inconsistent_type(argtype);
 
-	if (PG_ARGISNULL(1) || PG_ARGISNULL(2))
+	if (PG_ARGISNULL(0) || PG_ARGISNULL(1) || PG_ARGISNULL(2))
 		PG_RETURN_NULL();
 	max_bucket = hash_argument(PG_GETARG_NUMERIC(1));
 	seed = hash_argument(PG_GETARG_NUMERIC(2));
-
-	/*
-	 * Programs that divide a table by the values from 0 to max_bucket must find
-	 * all rows, so NULL belongs to a bucket, too.
-	 */
-	if (PG_ARGISNULL(0))
-		PG_RETURN_NUMERIC(int64_to_numeric(0));
 
 	number = exact_number(PG_GETARG_DATUM(0), type);
 	if (number)

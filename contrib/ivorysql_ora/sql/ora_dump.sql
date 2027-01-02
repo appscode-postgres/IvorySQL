@@ -8,7 +8,7 @@ SELECT regexp_replace(DUMP('Kiwi', 1016), 'CharacterSet=\w+', 'CharacterSet=x') 
 -- a part: the length is still that of the value
 SELECT DUMP('mandarin', 17, 3, 2) AS a, DUMP('mandarin', 17, 7) AS b, DUMP('mandarin', 17, -3) AS c, DUMP('mandarin', 17, 7, 10) AS d, DUMP('mandarin', 17, 20) AS e FROM dual;
 SELECT DUMP('mandarin', 10, 1, -1) FROM dual;
-SELECT NVL(DUMP(NULL), 'null') AS a, NVL(DUMP(''), 'null') AS b, NVL(DUMP(CAST(NULL AS NUMBER)), 'null') AS c FROM dual;
+SELECT NVL(DUMP(NULL), 'null') AS a, NVL(DUMP(''), 'null') AS b, NVL(DUMP(CAST(NULL AS NUMBER), 16), 'null') AS c, NVL(DUMP('x', NULL), 'null') AS d FROM dual;
 -- numbers
 SELECT n, DUMP(n) AS d FROM (SELECT 0 AS n FROM dual UNION ALL SELECT 7 FROM dual UNION ALL SELECT -7 FROM dual UNION ALL SELECT 4200 FROM dual
   UNION ALL SELECT 0.035 FROM dual UNION ALL SELECT -1234.5 FROM dual UNION ALL SELECT 1e100 FROM dual) ORDER BY n;
@@ -49,8 +49,8 @@ SELECT CASE WHEN ORA_HASH(5) = ORA_HASH(5.00) THEN 'ok' END AS a, CASE WHEN ORA_
        CASE WHEN ORA_HASH('fig', 4294967295, 1) <> ORA_HASH('fig', 4294967295, 2) THEN 'ok' END AS seed,
        CASE WHEN ORA_HASH('fig') = ORA_HASH('fig', 4294967295, 0) THEN 'ok' END AS defaults,
        CASE WHEN ORA_HASH('fig', 99) = MOD(ORA_HASH('fig'), 100) THEN 'ok' END AS bucket FROM dual;
-SELECT ORA_HASH(NULL) AS a, ORA_HASH('', 9, 3) AS b, ORA_HASH('x', 0) AS c, NVL(TO_CHAR(ORA_HASH('x', NULL)), 'null') AS d FROM dual;
-SELECT COUNT(*) FROM dump_tab WHERE ORA_HASH(ROWID, 2) IN (0, 1, 2) AND ORA_HASH(born, 2) <= 2 AND ORA_HASH(code) > 0;
+SELECT NVL(TO_CHAR(ORA_HASH(NULL)), 'null') AS a, NVL(TO_CHAR(ORA_HASH('', 9, 3)), 'null') AS b, ORA_HASH('x', 0) AS c, NVL(TO_CHAR(ORA_HASH('x', NULL)), 'null') AS d FROM dual;
+SELECT COUNT(*) FROM dump_tab WHERE ORA_HASH(ROWID, 2) IN (0, 1, 2) AND NVL(ORA_HASH(born, 2), 0) <= 2 AND ORA_HASH(code) > 0;
 SELECT ORA_HASH('x', -1) FROM dual;
 SELECT ORA_HASH('x', 4294967296) FROM dual;
 SELECT ORA_HASH('x', 9, -1) FROM dual;

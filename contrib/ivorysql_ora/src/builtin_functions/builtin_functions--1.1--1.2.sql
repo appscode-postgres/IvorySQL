@@ -1694,9 +1694,9 @@ CREATE FUNCTION sys.dump(pg_catalog."ANY", format pg_catalog.int4 DEFAULT 10,
 						 length pg_catalog.int4 DEFAULT 0)
 RETURNS sys.oravarcharchar
 AS 'MODULE_PATHNAME', 'ora_dump'
-LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+LANGUAGE C IMMUTABLE PARALLEL SAFE;
 
-/* The values aren't those of Oracle.  NULL is in bucket 0. */
+/* The values aren't those of Oracle. */
 CREATE FUNCTION sys.ora_hash(pg_catalog."ANY", max_bucket sys.number DEFAULT 4294967295,
 							 seed_value sys.number DEFAULT 0)
 RETURNS sys.number
