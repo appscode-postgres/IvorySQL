@@ -1939,6 +1939,7 @@ OraLanguageField
 OraNls
 OraNlsAlias
 OraNlsNames
+OraObjectComparison
 OraPartition
 OraPartitionAction
 OraPartitionBoundKind

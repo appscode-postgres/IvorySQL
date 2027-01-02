@@ -20,6 +20,7 @@
 #include "access/genam.h"
 #include "access/htup_details.h"
 #include "access/table.h"
+#include "access/xact.h"
 #include "catalog/indexing.h"
 #include "catalog/pg_statistic_ext.h"
 #include "catalog/pg_statistic_ext_data.h"
@@ -43,7 +44,9 @@
 #include "utils/fmgroids.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/ora_compatible.h"
 #include "utils/rel.h"
+#include "utils/resowner.h"
 #include "utils/selfuncs.h"
 #include "utils/syscache.h"
 
@@ -114,6 +117,47 @@ report_ext_stats_not_computed(Relation onerel, StatExtEntry *stat)
 }
 
 /*
+ * Build one kind of statistics for columns with objects, whose comparison runs a
+ * method of a user.  If that fails, there are none of this kind.
+ */
+static void
+build_with_methods(Relation onerel, StatsBuildData *data, char kind,
+				   double totalrows, int stattarget, MVNDistinct **ndistinct,
+				   MVDependencies **dependencies, MCVList **mcv)
+{
+	MemoryContext oldcontext = CurrentMemoryContext;
+	ResourceOwner oldowner = CurrentResourceOwner;
+
+	BeginInternalSubTransaction(NULL);
+	MemoryContextSwitchTo(oldcontext);
+	PG_TRY();
+	{
+		if (kind == STATS_EXT_NDISTINCT)
+			*ndistinct = statext_ndistinct_build(totalrows, data);
+		else if (kind == STATS_EXT_DEPENDENCIES)
+			*dependencies = statext_dependencies_build(data);
+		else if (kind == STATS_EXT_MCV)
+			*mcv = statext_mcv_build(data, totalrows, stattarget);
+		ReleaseCurrentSubTransaction();
+		MemoryContextSwitchTo(oldcontext);
+		CurrentResourceOwner = oldowner;
+	}
+	PG_CATCH();
+	{
+		ErrorData  *edata;
+
+		MemoryContextSwitchTo(oldcontext);
+		edata = CopyErrorData();
+		FlushErrorState();
+		RollbackAndReleaseCurrentSubTransaction();
+		MemoryContextSwitchTo(oldcontext);
+		CurrentResourceOwner = oldowner;
+		analyze_comparison_failed(onerel, edata);
+	}
+	PG_END_TRY();
+}
+
+/*
  * Compute requested extended stats, using the rows sampled for the plain
  * (single-column) stats.
  *
@@ -173,6 +217,9 @@ BuildRelationExtStatistics(Relation onerel, bool inh, double totalrows,
 		ListCell   *lc2;
 		int			stattarget;
 		StatsBuildData *data;
+		bool		can_sort;
+		bool		has_methods;
+		bool		reported = false;
 
 		/*
 		 * Check if we can build these stats based on the column analyzed. If
@@ -207,12 +254,38 @@ BuildRelationExtStatistics(Relation onerel, bool inh, double totalrows,
 			continue;
 		}
 
+		/*
+		 * All kinds but those of single expressions sort the rows.  Some objects
+		 * of Oracle's object types can't be compared, and for others this runs
+		 * methods of users, which can fail; see compute_attr_stats().
+		 */
+		can_sort = true;
+		has_methods = false;
+		for (int i = 0; i < bms_num_members(stat->columns) + list_length(stat->exprs); i++)
+		{
+			bool		eq = true;
+
+			if (ora_object_comparison(stats[i]->attrtypid, &eq, &can_sort) ==
+				ORA_COMPARES_WITH_METHODS)
+				has_methods = true;
+		}
 		/* compute statistic of each requested type */
 		foreach(lc2, stat->types)
 		{
 			char		t = (char) lfirst_int(lc2);
 
-			if (t == STATS_EXT_NDISTINCT)
+			if (t != STATS_EXT_EXPRESSIONS && (!can_sort || has_methods))
+			{
+				if (has_methods && can_sort)
+					build_with_methods(onerel, data, t, totalrows, stattarget,
+									   &ndistinct, &dependencies, &mcv);
+				else if (!reported)
+				{
+					report_ext_stats_not_computed(onerel, stat);
+					reported = true;
+				}
+			}
+			else if (t == STATS_EXT_NDISTINCT)
 				ndistinct = statext_ndistinct_build(totalrows, data);
 			else if (t == STATS_EXT_DEPENDENCIES)
 				dependencies = statext_dependencies_build(data);
@@ -2262,10 +2335,10 @@ compute_expr_stats(Relation onerel, AnlExprData *exprdata, int nexprs,
 			stats->exprvals = exprvals;
 			stats->exprnulls = exprnulls;
 			stats->rowstride = 1;
-			stats->compute_stats(stats,
-								 expr_fetch_func,
-								 tcnt,
-								 tcnt);
+			compute_attr_stats(onerel, stats,
+							   expr_fetch_func,
+							   tcnt,
+							   tcnt);
 
 			/*
 			 * If the n_distinct option is specified, it overrides the above
