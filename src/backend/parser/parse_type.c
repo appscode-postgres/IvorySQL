@@ -100,6 +100,10 @@ LookupTypeNameExtended(ParseState *pstate,
 					 errmsg("REF types require Oracle compatibility mode")));
 		object_type = typenameTypeId(pstate, typeName->refTypeName);
 		typoid = get_object_ref_domain_oid(object_type, missing_ok);
+
+		/* If an array reference, return the array type instead */
+		if (typeName->arrayBounds != NIL)
+			typoid = get_array_type(typoid);
 	}
 	else if (typeName->names == NIL)
 	{
@@ -1119,8 +1123,14 @@ LookupOraTypeNameExtended(ParseState *pstate,
 	int32		typmod;
 
 	if (typeName->refTypeName != NULL)
+	{
 		typoid = get_object_ref_domain_oid(typenameTypeId(pstate, typeName->refTypeName),
 										   missing_ok);
+
+		/* If an array reference, return the array type instead */
+		if (typeName->arrayBounds != NIL)
+			typoid = get_array_type(typoid);
+	}
 	else if (typeName->names == NIL)
 	{
 		/* We have the OID already for internally generated TypeName */

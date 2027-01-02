@@ -613,7 +613,8 @@ transformTableCollection(ParseState *pstate, RangeFunction *r, Node *arg)
 	if (r->alias == NULL)
 		r->alias = makeAlias(psprintf("table_%d",
 									  list_length(pstate->p_rtable) + 1), NIL);
-	if (!type_is_rowtype(elemtype) && r->alias->colnames == NIL)
+	if ((!type_is_rowtype(elemtype) || OidIsValid(get_typrefbase(elemtype))) &&
+		r->alias->colnames == NIL)
 		r->alias->colnames = list_make1(makeString("column_value"));
 
 	return (Node *) result;

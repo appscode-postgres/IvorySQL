@@ -2955,6 +2955,13 @@ UPDATE orders o SET o.buyer.home.city = 'Bonn' WHERE o.buyer.name = 'Ann';
   </para>
 
   <para>
+   <literal>CREATE TYPE <replaceable>name</replaceable> AS TABLE OF REF
+   <replaceable>type</replaceable></literal> and <literal>AS VARRAY(<replaceable>n</replaceable>)
+   OF REF <replaceable>type</replaceable></literal> make collections of
+   references.
+  </para>
+
+  <para>
    The package <literal>UTL_REF</literal> reads and changes an object, if a
    PL/iSQL routine has the reference to it but doesn't know the table:
    <literal>SELECT_OBJECT(reference, object)</literal> gets the object into a

@@ -227,6 +227,7 @@ extern PGDLLIMPORT PLiSQL_funcs_call plisql_internal_funcs;
 extern TypeFuncClass get_call_result_type(FunctionCallInfo fcinfo,
 										  Oid *resultTypeId,
 										  TupleDesc *resultTupleDesc);
+extern bool expr_returns_unnested_refs(Node *expr);
 extern TypeFuncClass get_expr_result_type(Node *expr,
 										  Oid *resultTypeId,
 										  TupleDesc *resultTupleDesc);

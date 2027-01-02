@@ -18,6 +18,7 @@
 
 #include "catalog/pg_class.h"
 #include "catalog/pg_type.h"
+#include "funcapi.h"
 #include "nodes/makefuncs.h"
 #include "nodes/nodeFuncs.h"
 #include "utils/lsyscache.h"
@@ -193,7 +194,7 @@ makeWholeRowVar(RangeTblEntry *rte,
 				Assert(!allowScalar);
 				fexpr = ((RangeTblFunction *) linitial(rte->functions))->funcexpr;
 				toid = exprType(fexpr);
-				if (!type_is_rowtype(toid))
+				if (!type_is_rowtype(toid) || expr_returns_unnested_refs(fexpr))
 					toid = RECORDOID;
 			}
 			else
@@ -230,7 +231,7 @@ makeWholeRowVar(RangeTblEntry *rte,
 
 			fexpr = ((RangeTblFunction *) linitial(rte->functions))->funcexpr;
 			toid = exprType(fexpr);
-			if (type_is_rowtype(toid))
+			if (type_is_rowtype(toid) && !expr_returns_unnested_refs(fexpr))
 			{
 				/* func returns composite; same as relation case */
 				result = makeVar(varno,
