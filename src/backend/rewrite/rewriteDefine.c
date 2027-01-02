@@ -285,6 +285,19 @@ DefineQueryRewrite(const char *rulename,
 					   RelationGetRelationName(event_relation));
 
 	/*
+	 * ruleutils.c can't show the functions of a WITH clause, and the executor
+	 * only finds those of the statement itself.
+	 */
+	foreach(l, action)
+	{
+		if (lfirst_node(Query, l)->withFuncDefs != NIL)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("functions and procedures in the WITH clause of a view or rule are not supported"),
+					 errhint("Create them with CREATE FUNCTION or in a package.")));
+	}
+
+	/*
 	 * No rule actions that modify OLD or NEW
 	 */
 	foreach(l, action)
