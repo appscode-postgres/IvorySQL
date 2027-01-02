@@ -15,10 +15,12 @@
  *-------------------------------------------------------------------------
  */
 #include "postgres_fe.h"
+#include "common/ident_fold.h"
 
 #include <ctype.h>
 
 #include "common/keywords.h"
+#include "common/string.h"
 #include "fe_utils/string_utils.h"
 #include "mb/pg_wchar.h"
 
@@ -1138,6 +1140,42 @@ appendReloptionsArray(PQExpBuffer buffer, const char *reloptions,
 
 
 /*
+ * In Oracle mode, the letters outside ASCII that aren't between double quotes are
+ * converted to lower case as well, as the server does it in names.  This is only
+ * possible if the encoding of the client is UTF-8.  Returns NULL if there is
+ * nothing to do.
+ */
+static char *
+fold_pattern(PGconn *conn, const char *pattern)
+{
+	const char *mode = PQparameterStatus(conn, "ivorysql.compatible_mode");
+	char	   *result;
+	char	   *cp;
+	bool		inquotes = false;
+
+	if (PQclientEncoding(conn) != PG_UTF8 || mode == NULL ||
+		strcmp(mode, "oracle") != 0 || pg_is_ascii(pattern))
+		return NULL;
+	result = pg_strdup(pattern);
+	for (cp = result; *cp;)
+	{
+		int			len = PQmblenBounded(cp, PG_UTF8);
+
+		if (*cp == '"')
+			inquotes = !inquotes;
+		else if (!inquotes && IS_HIGHBIT_SET(*cp))
+		{
+			int			newlen = ident_fold_utf8(cp, len, false);
+
+			memmove(cp + newlen, cp + len, strlen(cp + len) + 1);
+			len = newlen;
+		}
+		cp += len;
+	}
+	return result;
+}
+
+/*
  * processSQLNamePattern
  *
  * Scan a wildcard-pattern string and generate appropriate WHERE clauses
@@ -1176,6 +1214,7 @@ processSQLNamePattern(PGconn *conn, PQExpBuffer buf, const char *pattern,
 	PQExpBufferData namebuf;
 	bool		added_clause = false;
 	int			dcnt;
+	char	   *folded;
 
 #define WHEREAND() \
 	(appendPQExpBufferStr(buf, have_where ? "  AND " : "WHERE "), \
@@ -1206,11 +1245,13 @@ processSQLNamePattern(PGconn *conn, PQExpBuffer buf, const char *pattern,
 	 * If the caller provided a schemavar, we want to split the pattern on
 	 * ".", otherwise not.
 	 */
+	folded = fold_pattern(conn, pattern);
 	patternToSQLRegex(PQclientEncoding(conn),
 					  (schemavar ? dbnamebuf : NULL),
 					  (schemavar ? &schemabuf : NULL),
 					  &namebuf,
-					  pattern, force_escape, true, dotcnt);
+					  folded ? folded : pattern, force_escape, true, dotcnt);
+	free(folded);
 
 	/*
 	 * Now decide what we need to emit.  We may run under a hostile

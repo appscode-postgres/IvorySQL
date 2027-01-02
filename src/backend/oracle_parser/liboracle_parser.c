@@ -2414,7 +2414,7 @@ oracle_quote_identifier(const char *ident, int case_switch, bool quote_all)
 		if (case_switch == INTERCHANGE)
 			ident = identifier_case_transform(ident, strlen(ident));
 		else if (case_switch == LOWERCASE &&
-				 is_all_upper(ident, strlen(ident)))
+				 identifier_is_upper(ident, strlen(ident)))
 		{
 			StringInfoData buf;
 

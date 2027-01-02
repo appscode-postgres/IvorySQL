@@ -41,6 +41,7 @@
  */
 
 #include "postgres_fe.h"
+#include "common/ident_fold.h"
 
 #include "input.h"
 #include "tab-complete.h"
@@ -6751,6 +6752,15 @@ make_like_pattern(const char *word)
 }
 
 
+/* Does the server read the names in this session as Oracle does? */
+static bool
+isOracleSession(void)
+{
+	const char *mode = PQparameterStatus(pset.db, "ivorysql.compatible_mode");
+
+	return mode != NULL && strcmp(mode, "oracle") == 0;
+}
+
 /*
  * parse_identifier - Parse a possibly-schema-qualified SQL identifier.
  *
@@ -6820,10 +6830,15 @@ parse_identifier(const char *ident,
 			 * encodings.
 			 */
 			int			chlen = PQmblenBounded(ident - 1, pset.encoding);
+			char	   *start = optr;
 
 			*optr++ = (char) ch;
 			while (--chlen > 0)
 				*optr++ = *ident++;
+
+			/* Oracle mode converts these letters, too */
+			if (!inquotes && pset.encoding == PG_UTF8 && isOracleSession())
+				optr = start + ident_fold_utf8(start, optr - start, false);
 		}
 		else
 		{

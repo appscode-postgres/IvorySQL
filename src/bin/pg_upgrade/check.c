@@ -728,6 +728,9 @@ check_and_dump_old_cluster(void)
 	/* In Oracle mode, strings made of numbers have changed. */
 	check_for_number_text(&old_cluster);
 
+	/* In Oracle mode, all letters of names without quotes are converted. */
+	check_for_identifier_names(&old_cluster);
+
 	/* B-tree indexes on character don't use deduplication anymore. */
 	if (user_opts.check)
 		check_for_char_indexes(&old_cluster, true);

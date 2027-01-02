@@ -590,6 +590,7 @@ extern char *pg_server_to_any(const char *s, int len, int encoding);
 
 extern void pg_unicode_to_server(char32_t c, unsigned char *s);
 extern bool pg_unicode_to_server_noerror(char32_t c, unsigned char *s);
+extern char32_t pg_server_to_unicode(const char *s, int len);
 
 extern unsigned short BIG5toCNS(unsigned short big5, unsigned char *lc);
 extern unsigned short CNStoBIG5(unsigned short cns, unsigned char lc);

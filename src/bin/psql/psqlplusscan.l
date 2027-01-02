@@ -17,6 +17,9 @@
  */
 
 #include "postgres_fe.h"
+#include "settings.h"
+#include "mb/pg_wchar.h"
+#include "common/ident_fold.h"
 #include "common/string.h"
 #include "fe_utils/psqlscan_int.h"
 #include "libpq-fe.h"
@@ -475,6 +478,10 @@ psqlplus_downcase_identifier(const char *str, int len)
 	}
 
 	result[i] = '\0';
+
+	/* as the server does it */
+	if (pset.encoding == PG_UTF8)
+		result[ident_fold_utf8(result, len, false)] = '\0';
 
 	return result;
 }
