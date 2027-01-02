@@ -169,6 +169,7 @@ typedef enum OraAttrKind
 	ORA_ATTR_CONSTRAINT = 4,	/* USING INDEX of a constraint */
 	ORA_ATTR_ALTER = 8,			/* ALTER TABLE or ALTER INDEX */
 	ORA_ATTR_MATVIEW = 16,
+	ORA_ATTR_NESTED = 32,		/* may have NESTED TABLE ... STORE AS */
 } OraAttrKind;
 
 
@@ -283,6 +284,8 @@ static RangeVar *makeRangeVarFromQualifiedName(char *name, List *namelist, int l
 static char *checkOraAttributes(List *attrs, int kind, char **indexname,
 								ora_core_yyscan_t yyscanner);
 static List *getOraLobTablespaces(List *attrs);
+static List *getOraNestedTables(List *attrs);
+static void setOraNestedTables(List *cmds, List *attrs, ora_core_yyscan_t yyscanner);
 static bool isOraBuildDeferred(List *attrs);
 static void oraRefreshNotSupported(int location, ora_core_yyscan_t yyscanner);
 static OnCommitAction getOraOnCommit(List *attrs, ora_core_yyscan_t yyscanner);
@@ -1062,10 +1065,11 @@ static char *expression_name(Node *expr, int start, int end, ora_core_yyscan_t y
 %type <boolean> package_is_or_as package_body_is_or_as
 
 %type <node> ObjectTypeElement ObjectTypeMethod
-%type <node> collection_type nested_table_store_as
+%type <node> collection_type
 %type <boolean> collection_notnull opt_multiset_distinct
 %type <str> multiset_op
-%type <list> opt_nested_table_storage nested_table_storage
+%type <list> nested_item opt_nested_attrs nested_table_storage
+%type <defelt> nested_table_store_as
 %type <list> OptObjectTypeElementList ObjectTypeElementList
 %type <boolean> opt_object_method_deterministic type_body_is_or_as
 %type <boolean> type_body_create
@@ -3246,8 +3250,20 @@ alter_table_cmd_group:
 			| ADD_P '(' ora_add_item_list ')'		{ $$ = $3; }
 			| ADD_P '(' ora_add_item_list ')' ora_table_attr_list
 				{
-					checkOraAttributes($5, ORA_ATTR_ALTER, NULL, yyscanner);
+					checkOraAttributes($5, ORA_ATTR_ALTER | ORA_ATTR_NESTED, NULL, yyscanner);
+					setOraNestedTables($3, $5, yyscanner);
 					$$ = $3;
+				}
+			/* ALTER TABLE <name> ADD <coldef> NESTED TABLE ... STORE AS ... */
+			| ADD_P columnDef nested_table_storage
+				{
+					AlterTableCmd *n = makeNode(AlterTableCmd);
+
+					n->subtype = AT_AddColumn;
+					n->def = $2;
+					checkOraAttributes($3, ORA_ATTR_ALTER | ORA_ATTR_NESTED, NULL, yyscanner);
+					$$ = list_make1(n);
+					setOraNestedTables($$, $3, yyscanner);
 				}
 			/* ALTER TABLE <name> DROP ( <column> [, ...] ) [CASCADE CONSTRAINTS] */
 			| DROP '(' columnList ')' opt_cascade_constraints
@@ -5388,55 +5404,56 @@ copy_generic_opt_arg_list_item:
  *****************************************************************************/
 
 CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
-			opt_nested_table_storage OptInherit OptPartitionSpec table_access_method_clause OptWith
+			OptInherit OptPartitionSpec table_access_method_clause OptWith
 			ora_table_attr_list PartitionSpec ora_table_attrs
 				{
 					CreateStmt *n = makeNode(CreateStmt);
 
 					/* Oracle writes the segment attributes before PARTITION BY */
-					if ($10 != NULL)
+					if ($9 != NULL)
 						ereport(ERROR,
 								(errcode(ERRCODE_SYNTAX_ERROR),
 								 errmsg("multiple PARTITION BY clauses are not allowed"),
-								 parser_errposition(@14)));
+								 parser_errposition(@13)));
 					n->relation = $4;
 					n->tableElts = $6;
-					n->inhRelations = $9;
-					n->partspec = $14;
+					n->inhRelations = $8;
+					n->partspec = $13;
 					n->ofTypename = NULL;
 					n->constraints = NIL;
-					n->accessMethod = $11;
-					n->options = $12;
-					$13 = list_concat($13, $15);
-					n->oncommit = getOraOnCommit($13, yyscanner);
+					n->accessMethod = $10;
+					n->options = $11;
+					$12 = list_concat($12, $14);
+					n->oncommit = getOraOnCommit($12, yyscanner);
 					setOraTemp($4, $2, &n->oncommit, @2, yyscanner);
-					n->tablespacename = checkOraAttributes($13, ORA_ATTR_TABLE,
+					n->tablespacename = checkOraAttributes($12, ORA_ATTR_TABLE | ORA_ATTR_NESTED,
 														   NULL, yyscanner);
-					n->ora_lob_tablespaces = getOraLobTablespaces($13);
+					n->ora_lob_tablespaces = getOraLobTablespaces($12);
+					n->nested_tables = getOraNestedTables($12);
 					n->if_not_exists = false;
-					n->nested_tables = $8;
 					$$ = (Node *) n;
 				}
 		| CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
-			opt_nested_table_storage OptInherit OptPartitionSpec table_access_method_clause OptWith
+			OptInherit OptPartitionSpec table_access_method_clause OptWith
 			ora_table_attrs
 				{
 					CreateStmt *n = makeNode(CreateStmt);
 
 					n->relation = $4;
 					n->tableElts = $6;
-					n->inhRelations = $9;
-					n->partspec = $10;
+					n->inhRelations = $8;
+					n->partspec = $9;
 					n->ofTypename = NULL;
 					n->constraints = NIL;
-					n->accessMethod = $11;
-					n->options = $12;
-					n->oncommit = getOraOnCommit($13, yyscanner);
+					n->accessMethod = $10;
+					n->options = $11;
+					n->oncommit = getOraOnCommit($12, yyscanner);
 					setOraTemp($4, $2, &n->oncommit, @2, yyscanner);
-					n->tablespacename = checkOraAttributes($13, ORA_ATTR_TABLE, NULL, yyscanner);
-					n->ora_lob_tablespaces = getOraLobTablespaces($13);
+					n->tablespacename = checkOraAttributes($12, ORA_ATTR_TABLE | ORA_ATTR_NESTED,
+														   NULL, yyscanner);
+					n->ora_lob_tablespaces = getOraLobTablespaces($12);
+					n->nested_tables = getOraNestedTables($12);
 					n->if_not_exists = false;
-					n->nested_tables = $8;
 					$$ = (Node *) n;
 				}
 		| CREATE OptTemp TABLE IF_P NOT EXISTS qualified_name '('
@@ -5455,8 +5472,10 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 					n->options = $14;
 					n->oncommit = getOraOnCommit($15, yyscanner);
 					setOraTemp($7, $2, &n->oncommit, @2, yyscanner);
-					n->tablespacename = checkOraAttributes($15, ORA_ATTR_TABLE, NULL, yyscanner);
+					n->tablespacename = checkOraAttributes($15, ORA_ATTR_TABLE | ORA_ATTR_NESTED,
+														   NULL, yyscanner);
 					n->ora_lob_tablespaces = getOraLobTablespaces($15);
+					n->nested_tables = getOraNestedTables($15);
 					n->if_not_exists = true;
 					$$ = (Node *) n;
 				}
@@ -5477,8 +5496,10 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 					n->options = $10;
 					n->oncommit = getOraOnCommit($11, yyscanner);
 					setOraTemp($4, $2, &n->oncommit, @2, yyscanner);
-					n->tablespacename = checkOraAttributes($11, ORA_ATTR_TABLE, NULL, yyscanner);
+					n->tablespacename = checkOraAttributes($11, ORA_ATTR_TABLE | ORA_ATTR_NESTED,
+														   NULL, yyscanner);
 					n->ora_lob_tablespaces = getOraLobTablespaces($11);
+					n->nested_tables = getOraNestedTables($11);
 					n->if_not_exists = false;
 					$$ = (Node *) n;
 				}
@@ -5499,8 +5520,10 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 					n->options = $13;
 					n->oncommit = getOraOnCommit($14, yyscanner);
 					setOraTemp($7, $2, &n->oncommit, @2, yyscanner);
-					n->tablespacename = checkOraAttributes($14, ORA_ATTR_TABLE, NULL, yyscanner);
+					n->tablespacename = checkOraAttributes($14, ORA_ATTR_TABLE | ORA_ATTR_NESTED,
+														   NULL, yyscanner);
 					n->ora_lob_tablespaces = getOraLobTablespaces($14);
+					n->nested_tables = getOraNestedTables($14);
 					n->if_not_exists = true;
 					$$ = (Node *) n;
 				}
@@ -5570,33 +5593,6 @@ OptTemp:	TEMPORARY					{ $$ = RELPERSISTENCE_TEMP; }
 				}
 			| UNLOGGED					{ $$ = RELPERSISTENCE_UNLOGGED; }
 			| /*EMPTY*/					{ $$ = RELPERSISTENCE_PERMANENT; }
-		;
-
-/*
- * Oracle requires these for columns of nested table types.  The elements are
- * stored in the table itself here, so there is nothing to do but check it.
- */
-opt_nested_table_storage:
-			nested_table_storage
-			| /*EMPTY*/							{ $$ = NIL; }
-		;
-
-nested_table_storage:
-			nested_table_store_as				{ $$ = list_make1($1); }
-			| nested_table_storage nested_table_store_as
-												{ $$ = lappend($1, $2); }
-		;
-
-nested_table_store_as:
-			NESTED TABLE ColId STORE AS qualified_name opt_return_as
-				{
-					$$ = (Node *) makeString($3);
-				}
-		;
-
-opt_return_as:
-			RETURN opt_as VALUE_P				{}
-			| /*EMPTY*/							{}
 		;
 
 OptTableElementList:
@@ -6889,6 +6885,58 @@ ora_table_attr_start:
 			| ENABLE_P						{ $$ = makeDefElem("enable", NULL, @1); }
 			| DISABLE_P						{ $$ = makeDefElem("disable", NULL, @1); }
 			| DEFAULT COLLATION name		{ $$ = makeDefElem("default_collation", (Node *) makeString($3), @1); }
+			| nested_table_store_as			{ $$ = $1; }
+		;
+
+/*
+ * Oracle requires these for columns and attributes of nested table types.  The
+ * elements are stored in the table itself here, so there is nothing to do but
+ * check it.
+ */
+nested_table_store_as:
+			NESTED TABLE nested_item STORE AS qualified_name opt_nested_attrs opt_return_as
+				{
+					$$ = makeDefElem("nested_table", (Node *) list_make2($3, $7), @1);
+				}
+		;
+
+nested_table_storage:
+			nested_table_store_as				{ $$ = list_make1($1); }
+			| nested_table_storage nested_table_store_as
+												{ $$ = lappend($1, $2); }
+		;
+
+/* A column, an attribute of its object type, or COLUMN_VALUE for the elements */
+nested_item:
+			ColId								{ $$ = list_make1(makeString($1)); }
+			| ColId attrs						{ $$ = lcons(makeString($1), $2); }
+		;
+
+/* Attributes of the storage, and the nested tables in the elements */
+opt_nested_attrs:
+			'(' ora_table_attr_list ')'			{ $$ = $2; }
+			| '(' '(' TypedTableElementList ')' ora_table_attrs ')'
+				{
+					ereport(ERROR,
+							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+							 errmsg("constraints for the storage of a nested table are not supported"),
+							 errdetail("The elements are stored in the table itself, so nothing would enforce them."),
+							 parser_errposition(@2)));
+				}
+			| /*EMPTY*/							{ $$ = NIL; }
+		;
+
+opt_return_as:
+			RETURN opt_as VALUE_P				{}
+			| RETURN opt_as IDENT
+				{
+					checkOraWord($3, "locator", @3, yyscanner);
+					ereport(ERROR,
+							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+							 errmsg("RETURN AS LOCATOR is not supported"),
+							 parser_errposition(@3)));
+				}
+			| /*EMPTY*/							{}
 		;
 
 ora_table_attr:
@@ -7151,7 +7199,9 @@ create_as_target:
 					$$->accessMethod = $3;
 					$$->options = $4;
 					$$->onCommit = getOraOnCommit($5, yyscanner);
-					$$->tableSpaceName = checkOraAttributes($5, ORA_ATTR_TABLE, NULL, yyscanner);
+					$$->tableSpaceName = checkOraAttributes($5, ORA_ATTR_TABLE | ORA_ATTR_NESTED,
+															NULL, yyscanner);
+					$$->nested_tables = getOraNestedTables($5);
 					$$->viewQuery = NULL;
 					$$->skipData = false;		/* might get changed later */
 				}
@@ -27810,6 +27860,19 @@ checkOraAttributes(List *attrs, int kind, char **indexname,
 		DefElem    *attr = list_nth_node(DefElem, attrs, pos);
 		int			best = 0;
 
+		if (strcmp(attr->defname, "nested_table") == 0)
+		{
+			if (!(kind & ORA_ATTR_NESTED))
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("NESTED TABLE ... STORE AS is not allowed here"),
+						 parser_errposition(attr->location)));
+			checkOraAttributes((List *) lsecond((List *) attr->arg),
+							   ORA_ATTR_TABLE | ORA_ATTR_NESTED, NULL, yyscanner);
+			pos++;
+			continue;
+		}
+
 		for (int i = 0; i < lengthof(ora_attributes); i++)
 		{
 			if (ora_attributes[i].kinds & kind)
@@ -28009,7 +28072,7 @@ setOraTemp(RangeVar *rel, int persistence, OnCommitAction *oncommit,
 	}
 }
 
-/* The tablespaces in the LOB clauses of a table */
+/* The tablespaces in the LOB and NESTED TABLE clauses of a table */
 static List *
 getOraLobTablespaces(List *attrs)
 {
@@ -28019,6 +28082,18 @@ getOraLobTablespaces(List *attrs)
 	{
 		List	   *words = (List *) attr->arg;
 
+		if (strcmp(attr->defname, "nested_table") == 0)
+		{
+			List	   *nested = (List *) lsecond(words);
+
+			foreach_node(DefElem, nested_attr, nested)
+			{
+				if (strcmp(nested_attr->defname, "tablespace") == 0)
+					result = lappend(result, nested_attr->arg);
+			}
+			result = list_concat(result, getOraLobTablespaces(nested));
+			continue;
+		}
 		if (strcmp(attr->defname, "store_as") != 0)
 			continue;
 		for (int i = 0; i + 1 < list_length(words); i++)
@@ -28029,6 +28104,62 @@ getOraLobTablespaces(List *attrs)
 		}
 	}
 	return result;
+}
+
+/*
+ * The NESTED TABLE clauses of a table.  Each one is a list of two: the names of a
+ * column and attributes, and a list like this for the elements.
+ */
+static List *
+getOraNestedTables(List *attrs)
+{
+	List	   *result = NIL;
+
+	foreach_node(DefElem, attr, attrs)
+	{
+		if (strcmp(attr->defname, "nested_table") == 0)
+		{
+			List	   *words = (List *) attr->arg;
+
+			result = lappend(result,
+							 list_make2(linitial(words),
+										getOraNestedTables((List *) lsecond(words))));
+		}
+	}
+	return result;
+}
+
+/* Give the NESTED TABLE clauses of ALTER TABLE ADD to the new columns. */
+static void
+setOraNestedTables(List *cmds, List *attrs, ora_core_yyscan_t yyscanner)
+{
+	foreach_node(DefElem, attr, attrs)
+	{
+		char	   *name;
+		bool		found = false;
+
+		if (strcmp(attr->defname, "nested_table") != 0)
+			continue;
+		name = strVal(linitial((List *) linitial((List *) attr->arg)));
+		foreach_node(AlterTableCmd, cmd, cmds)
+		{
+			if (cmd->subtype == AT_AddColumn &&
+				strcmp(castNode(ColumnDef, cmd->def)->colname, name) == 0)
+			{
+				ColumnDef  *column = castNode(ColumnDef, cmd->def);
+
+				column->nested_tables = list_concat(column->nested_tables,
+													getOraNestedTables(list_make1(attr)));
+				found = true;
+				break;
+			}
+		}
+		if (!found)
+			ereport(ERROR,
+					(errcode(ERRCODE_UNDEFINED_COLUMN),
+					 errmsg("\"%s\" is not one of the new columns", name),
+					 parser_errposition(attr->location)));
+	}
 }
 
 /* Combine two states of a constraint. */
