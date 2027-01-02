@@ -58,9 +58,9 @@ static const struct
 	Oid			oid;
 	Oid			array_oid;
 }			initdb_types[] = {
-	{"object_ref", 2100999900, 2100999901},
-	{"xmltype", 2100999902, 2100999903},
-	{"ora_name_list_t", 2100999904, 2100999905},
+	{"object_ref", 500999900, 500999901},
+	{"xmltype", 500999902, 500999903},
+	{"ora_name_list_t", 500999904, 500999905},
 };
 
 /*

@@ -180,12 +180,13 @@ FullTransactionIdAdvance(FullTransactionId *dest)
  *		16384 as soon as we are in normal operation.)
  *
  *		In Oracle mode, initdb makes more objects than there are OIDs up to
- *		16383.  The generator continues at 2100000000 then, and initdb sets it
+ *		16383.  The generator continues at 500000000 then, and initdb sets it
  *		to 16384 at the end.  So the objects of the next version never have OIDs
  *		that pg_upgrade needs for the first objects of users.  These OIDs are
- *		below 2^31, since some clients keep an OID in a signed integer.
+ *		below 2^29, since a client sets the bits above that in the type of a
+ *		parameter to say if it is IN, OUT or IN OUT (see parse_param.h).
  *
- *		The last of these OIDs, from 2100999900, are for types that the scripts
+ *		The last of these OIDs, from 500999900, are for types that the scripts
  *		of initdb make, and whose OIDs are in the data of users: see
  *		GetInitdbTypeOid().  The generator never gets there; initdb fails before.
  *
@@ -207,9 +208,9 @@ FullTransactionIdAdvance(FullTransactionId *dest)
 #define FirstUnpinnedObjectId	12000
 #define FirstNormalObjectId		16384
 /* for more objects of initdb in Oracle mode, see above */
-#define FirstExtraInitdbObjectId	2100000000
-#define FirstFixedInitdbTypeId		2100999900
-#define LastExtraInitdbObjectId		2100999999
+#define FirstExtraInitdbObjectId	500000000
+#define FirstFixedInitdbTypeId		500999900
+#define LastExtraInitdbObjectId		500999999
 /* 1."MinTypeObjectId" specifies the minimum value
  *  to assign an OID to a new data type in IvorySQL
  * 2."MaxTypeObjectId" specifies the maximum value

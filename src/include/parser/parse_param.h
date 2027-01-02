@@ -35,6 +35,7 @@ extern bool query_contains_extern_params(Query *query);
 #define UnSetModeOut(typeoid) ((typeoid) &= 0x1FFFFFFF)
 #define IsModeIn(typeoid) ((typeoid) & 0x20000000)
 #define SetModeIn(typeoid) ((typeoid) |= 0x20000000)
+#define FirstOidWithModeBits	0x20000000
 
 extern Node *ParseParamVariable(Node *arg);
 extern void ParseVarParamState(void *arg, Node *param, bool *isOut,

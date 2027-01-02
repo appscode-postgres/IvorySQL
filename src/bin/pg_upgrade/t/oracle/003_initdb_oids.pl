@@ -12,7 +12,7 @@ use PostgreSQL::Test::Utils;
 use Test::More;
 
 my $mode = $ENV{PG_TEST_PG_UPGRADE_MODE} || '--copy';
-my $first_extra = 2100000000;
+my $first_extra = 500000000;
 
 sub next_oid
 {
@@ -34,7 +34,7 @@ SELECT string_agg(format('SELECT oid FROM %s', c.oid::regclass), ' UNION ALL ')
 	return $node->safe_psql('template1',
 		"SELECT count(*) FILTER (WHERE oid >= 16384 AND oid < $first_extra), "
 		  . "count(*) FILTER (WHERE oid >= $first_extra) > 0, "
-		  . "coalesce(max(oid), 0) < 2147483648 FROM ($catalogs) o");
+		  . "coalesce(max(oid), 0) < 536870912 FROM ($catalogs) o");
 }
 
 # A cluster in PostgreSQL mode needs no other OIDs.
@@ -64,7 +64,7 @@ is( $old->safe_psql(
 		'postgres', q{SELECT min(oid) FROM pg_class WHERE relname = 'standalone'}),
 	$old->safe_psql(
 		'postgres',
-		q{SELECT min(oid) FROM pg_class WHERE oid >= 16384 AND oid < 2100000000}),
+		q{SELECT min(oid) FROM pg_class WHERE oid >= 16384 AND oid < 500000000}),
 	'the first object of a user is the one of the standalone backend');
 
 # The OID of some types is in the data of users, so it's the same in all versions.
@@ -73,16 +73,16 @@ is( $old->safe_psql(
 is( $old->safe_psql(
 		'template1',
 		q{SELECT string_agg(oid || ' ' || typname, ', ' ORDER BY oid) FROM pg_type
-		    WHERE oid BETWEEN 2100999900 AND 2100999999}),
-	'2100999900 object_ref, 2100999901 _object_ref, 2100999902 xmltype, 2100999903 _xmltype, '
-	  . '2100999904 ora_name_list_t, 2100999905 _ora_name_list_t',
+		    WHERE oid BETWEEN 500999900 AND 500999999}),
+	'500999900 object_ref, 500999901 _object_ref, 500999902 xmltype, 500999903 _xmltype, '
+	  . '500999904 ora_name_list_t, 500999905 _ora_name_list_t',
 	'types with fixed OIDs');
 is( $old->safe_psql(
 		'template1',
 		q{SELECT string_agg(t.typname, ', ' ORDER BY t.oid)
 		    FROM pg_type t LEFT JOIN pg_type e ON e.typarray = t.oid
 		    WHERE t.typnamespace = 'sys'::regnamespace AND t.oid >= 12000
-		      AND t.oid NOT BETWEEN 2100999900 AND 2100999999
+		      AND t.oid NOT BETWEEN 500999900 AND 500999999
 		      AND t.typtype <> 'c' AND coalesce(e.typtype, '-') <> 'c'}),
 	'',
 	'no other types that users can store');
@@ -91,7 +91,7 @@ is( $old->safe_psql(
 		q{SELECT count(*) FROM (SELECT oid FROM pg_class UNION ALL SELECT oid FROM pg_proc
 		    UNION ALL SELECT oid FROM pg_constraint UNION ALL SELECT oid FROM pg_operator
 		    UNION ALL SELECT oid FROM pg_rewrite UNION ALL SELECT oid FROM pg_cast) o
-		    WHERE oid BETWEEN 2100999900 AND 2100999999}),
+		    WHERE oid BETWEEN 500999900 AND 500999999}),
 	'0',
 	'no other objects have these OIDs');
 
@@ -113,7 +113,7 @@ foreach my $template ('template0', 'template1')
 		"database from $template");
 }
 
-# After two billion OIDs, a user's objects can be where initdb of a later version
+# After 500 million OIDs, a user's objects can be where initdb of a later version
 # puts its own ones.  Such a version is imitated here with one more object.
 $old->stop;
 command_ok(

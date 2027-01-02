@@ -4397,7 +4397,7 @@ psql_exec_pbe(const char *sql, HostVariable *hv, struct _variable **bindvar)
 			//case BFILE:
 			default:
 				{
-					pg_log_error("Unsupported bind variable types: %d", bindvar[i]->typoid);
+					pg_log_error("Unsupported bind variable types: %u", bindvar[i]->typoid);
 					IvyFreeHandle(stmthandle, IVY_HANDLE_STMT);
 					IvyFreeHandle(errhp, IVY_HANDLE_ERROR);
 					Ivyfinish2(conn);

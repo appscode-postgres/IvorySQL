@@ -74,7 +74,7 @@ my $old_relations = $old->safe_psql('src', $relations_query);
 # these OIDs from the counter, and then pg_upgrade must find the tables.
 my $type_oids = q{SELECT string_agg(oid::text, ' ' ORDER BY typname) FROM pg_type
   WHERE typnamespace = 'sys'::regnamespace AND typname IN ('object_ref', 'xmltype')};
-my $fixed_oids = $old->safe_psql('template1', $type_oids) eq '2100999900 2100999902';
+my $fixed_oids = $old->safe_psql('template1', $type_oids) eq '500999900 500999902';
 my $has_refs = $old->safe_psql('template1', q{SELECT to_regtype('sys.object_ref') IS NOT NULL}) eq 't';
 $old->safe_psql('postgres', 'CREATE DATABASE type_oids');
 $old->safe_psql('type_oids', 'CREATE TABLE has_array (x sys.xmltype[])');
