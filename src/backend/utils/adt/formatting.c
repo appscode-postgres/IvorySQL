@@ -445,6 +445,10 @@ typedef struct
 	int			yysz;			/* is it YY or YYYY ?  0 if there is no year */
 	int			era;			/* of a calendar of Oracle, from 1 */
 	bool		has_mm;			/* was there a month as a number? */
+	bool		has_hh;			/* and these, which can be 0 */
+	bool		has_mi;
+	bool		has_ss;
+	bool		has_ssss;
 	bool		ora_type;		/* is it for one of Oracle's types? */
 	bool		clock_12_hour;	/* 12 or 24 hour clock? */
 	int			tzsign;			/* +1, -1, or 0 if no TZH/TZM fields */
@@ -457,6 +461,9 @@ typedef struct
 	const char *abbrev;			/* dynamic abbrev */
 	pg_tz	   *region;			/* time zone region from TZR */
 } TmFromChar;
+
+/* 31 December 9999 */
+#define ORA_MAX_JULIAN_DAY	5373484
 
 #define ZERO_tmfc(_X) memset(_X, 0, sizeof(TmFromChar))
 
@@ -3261,7 +3268,7 @@ ora_convert_to_calendar(TmToChar *in)
 /*
  * The reverse, for the fields of a string.  What isn't there is the first day of
  * the current month of this calendar.  With a Julian day there is nothing to
- * convert, but the other fields must fit it: they are not Gregorian.
+ * convert.
  */
 static void
 ora_convert_from_calendar(const TmFromChar *tmfc, struct pg_tm *tm)
@@ -3275,20 +3282,6 @@ ora_convert_from_calendar(const TmFromChar *tmfc, struct pg_tm *tm)
 
 	if (tmfc->j != 0)
 	{
-		ora_calendar_from_day(calendar, tmfc->j, &date);
-		if ((has_year && tmfc->year != date.year) ||
-			(tmfc->era != 0 && tmfc->era - 1 != date.era))
-			ereport(ERROR,
-					(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-					 errmsg("ORA-01831: year conflicts with Julian date")));
-		if (has_month && tmfc->mm != date.month)
-			ereport(ERROR,
-					(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-					 errmsg("ORA-01833: month conflicts with Julian date")));
-		if (tmfc->dd != 0 && tmfc->dd != date.day)
-			ereport(ERROR,
-					(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
-					 errmsg("ORA-01834: day of month conflicts with Julian date")));
 		j2date(tmfc->j, &tm->tm_year, &tm->tm_mon, &tm->tm_mday);
 		return;
 	}
@@ -4504,6 +4497,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 				}
 				if (from_char_parse_int_len(&out->hh, &s, 2, n, escontext) < 0)
 					return;
+				out->has_hh = true;
 				out->clock_12_hour = true;
 				SKIP_THth(s, n->suffix);
 				if (ORA_PARSER == compatible_db)
@@ -4535,6 +4529,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 				}
 				if (from_char_parse_int_len(&out->hh, &s, 2, n, escontext) < 0)
 					return;
+				out->has_hh = true;
 				SKIP_THth(s, n->suffix);
 				if (ORA_PARSER == compatible_db)
 				{
@@ -4565,6 +4560,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 				}
 				if (from_char_parse_int(&out->mi, &s, n, escontext) < 0)
 					return;
+				out->has_mi = true;
 				SKIP_THth(s, n->suffix);
 				if (ORA_PARSER == compatible_db)
 				{
@@ -4595,6 +4591,7 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 				}
 				if (from_char_parse_int(&out->ss, &s, n, escontext) < 0)
 					return;
+				out->has_ss = true;
 				SKIP_THth(s, n->suffix);
 				if (ORA_PARSER == compatible_db)
 				{
@@ -4706,7 +4703,13 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 			case DCH_SSSS:
 				if (from_char_parse_int(&out->ssss, &s, n, escontext) < 0)
 					return;
+				out->has_ssss = true;
 				SKIP_THth(s, n->suffix);
+				if (ORA_PARSER == compatible_db &&
+					(out->ssss < 0 || out->ssss >= SECS_PER_DAY))
+					ereport(ERROR,
+							(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+							 errmsg("ORA-01853: seconds in day must be between 0 and 86399")));
 				break;
 			case DCH_X:
 
@@ -5069,6 +5072,10 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 					n->sep = true;
 				if (from_char_parse_int(&out->d, &s, n, escontext) < 0)
 					return;
+				if (ORA_PARSER == compatible_db && (out->d < 1 || out->d > 7))
+					ereport(ERROR,
+							(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+							 errmsg("ORA-01846: not a valid day of the week")));
 				if (ora_nls->territory->first_day != 0 && out->d >= 1 && out->d <= 7)
 					out->d = (out->d - 1 + ora_nls->territory->first_day) % 7 + 1;
 				SKIP_THth(s, n->suffix);
@@ -5353,6 +5360,12 @@ DCH_from_char(FormatNode *node, const char *in, TmFromChar *out,
 				if (from_char_parse_int(&out->j, &s, n, escontext) < 0)
 					return;
 				SKIP_THth(s, n->suffix);
+				if (ORA_PARSER == compatible_db &&
+					(out->j < 1 || out->j > ORA_MAX_JULIAN_DAY))
+					ereport(ERROR,
+							(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+							 errmsg("ORA-01854: julian date must be between 1 and %d",
+									ORA_MAX_JULIAN_DAY)));
 				break;
 		}
 
@@ -6773,6 +6786,90 @@ ora_check_datetime(const TmFromChar *tmfc, const struct pg_tm *tm)
 		ereport(ERROR,
 				(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
 				 errmsg("ORA-01841: (full) year must be between -4713 and +9999, and not be 0")));
+
+	/* The day of the week must be right, but doesn't say which date it is */
+	if (ORA_PARSER == compatible_db &&
+		tmfc->d != 0 && tmfc->mode != FROM_CHAR_DATE_ISOWEEK &&
+		tmfc->d != j2day(date2j(tm->tm_year, tm->tm_mon, tm->tm_mday)) + 1)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
+				 errmsg("ORA-01835: day of week conflicts with Julian date")));
+}
+
+/*
+ * A Julian day is a whole date, and so is a day of the year with its year.  Other
+ * fields of the date are not needed then.  If there are any, they must be the
+ * same, as it isn't clear which ones are right.  "year" is the year in the
+ * string, as in struct pg_tm.
+ */
+static void
+ora_check_day_fields(const TmFromChar *tmfc, int year)
+{
+	OraCalendarDate date;
+	int			jd;
+
+	if (tmfc->j != 0)
+		jd = tmfc->j;
+	else if (tmfc->ddd != 0 && tmfc->mode != FROM_CHAR_DATE_ISOWEEK)
+	{
+		if (tmfc->ddd > (isleap(year) ? 366 : 365))
+			ereport(ERROR,
+					(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+					 errmsg("ORA-01848: day of year must be between 1 and 365 (366 for leap year)")));
+		jd = date2j(year, 1, 1) + tmfc->ddd - 1;
+	}
+	else
+		return;
+
+	ora_calendar_from_day(ora_nls->calendar, jd, &date);
+	if ((tmfc->year != 0 &&
+		 date.year != (ora_nls->calendar == ORA_GREGORIAN ? year : tmfc->year)) ||
+		(tmfc->era != 0 && date.era != tmfc->era - 1))
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
+				 errmsg("ORA-01831: year conflicts with Julian date")));
+	if (tmfc->ddd != 0 && tmfc->ddd != jd - date2j(date.year, 1, 1) + 1)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
+				 errmsg("ORA-01832: day of year conflicts with Julian date")));
+	if (tmfc->mm != 0 && tmfc->mm != date.month)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
+				 errmsg("ORA-01833: month conflicts with Julian date")));
+	if (tmfc->dd != 0 && tmfc->dd != date.day)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
+				 errmsg("ORA-01834: day of month conflicts with Julian date")));
+}
+
+/* The same for the time, if there are the seconds of the day */
+static void
+ora_check_time_fields(const TmFromChar *tmfc)
+{
+	int			hour = tmfc->hh;
+	int			ssss = tmfc->ssss;
+
+	if (tmfc->clock_12_hour && tmfc->has_hh)
+	{
+		if (hour < 1 || hour > 12)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATETIME_FIELD_OVERFLOW),
+					 errmsg("ORA-01849: hour must be between 1 and 12")));
+		hour = hour % 12 + (tmfc->pm ? 12 : 0);
+	}
+	if (tmfc->has_hh ? hour != ssss / SECS_PER_HOUR :
+		(tmfc->clock_12_hour && (tmfc->pm != 0) != (ssss >= SECS_PER_DAY / 2)))
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
+				 errmsg("ORA-01836: hour conflicts with seconds in day")));
+	if (tmfc->has_mi && tmfc->mi != ssss % SECS_PER_HOUR / SECS_PER_MINUTE)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
+				 errmsg("ORA-01837: minutes of hour conflicts with seconds in day")));
+	if (tmfc->has_ss && tmfc->ss != ssss % SECS_PER_MINUTE)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_DATETIME_FORMAT),
+				 errmsg("ORA-01838: seconds of minute conflicts with seconds in day")));
 }
 
 /*
@@ -6872,6 +6969,12 @@ ora_do_to_timestamp(text *date_txt, text *fmt, Oid collid, bool std,
 		x %= SECS_PER_MINUTE;
 		tm->tm_sec = x;
 	}
+	if (ORA_PARSER == compatible_db && tmfc.has_ssss)
+	{
+		ora_check_time_fields(&tmfc);
+		tmfc.hh = tmfc.mi = tmfc.ss = 0;
+		tmfc.clock_12_hour = false;
+	}
 
 	if (tmfc.ss)
 		tm->tm_sec = tmfc.ss;
@@ -6959,6 +7062,9 @@ ora_do_to_timestamp(text *date_txt, text *fmt, Oid collid, bool std,
 		GetOraSysdate(&cur_tm);
 		tm->tm_year = cur_tm.tm_year;
 	}
+
+	if (ORA_PARSER == compatible_db)
+		ora_check_day_fields(&tmfc, tm->tm_year);
 
 	if (tmfc.j)
 	{
