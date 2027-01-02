@@ -219,7 +219,12 @@ ora_tz_name(int32 zone)
 					seconds % SECS_PER_HOUR / SECS_PER_MINUTE);
 }
 
-/* The offset of a time zone at a moment, positive east of Greenwich */
+/*
+ * The offset of a time zone at a moment, positive east of Greenwich
+ *
+ * Oracle only has offsets of whole minutes.  Before standard time was
+ * introduced, those of many regions have seconds, which don't count.
+ */
 static int
 offset_at(pg_tz *tz, TimestampTz moment, const char **abbrev)
 {
@@ -237,7 +242,7 @@ offset_at(pg_tz *tz, TimestampTz moment, const char **abbrev)
 				 errmsg("timestamp out of range")));
 	if (abbrev)
 		*abbrev = tm->tm_zone;
-	return (int) tm->tm_gmtoff;
+	return (int) tm->tm_gmtoff / SECS_PER_MINUTE * SECS_PER_MINUTE;
 }
 
 /*

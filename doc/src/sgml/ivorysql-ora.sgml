@@ -1924,7 +1924,11 @@ SELECT COUNT(DISTINCT departure) FROM flights;               -- 1
      their names can be written in any case.  Abbreviations such as
      <literal>PST</literal> are not regions, unless the database has them as names,
      as <literal>EST</literal>.  Offsets can be from
-     <literal>-15:59</literal> to <literal>+15:00</literal>.
+     <literal>-15:59</literal> to <literal>+15:00</literal>.  The offset of a region
+     has no seconds: before 1893, <literal>Europe/Berlin</literal> has
+     <literal>+00:53</literal> and not <literal>+00:53:28</literal>.  The type
+     <type>TIMESTAMP WITH LOCAL TIME ZONE</type> does count these seconds, so for
+     such times it can differ by less than a minute.
     </para>
    </listitem>
    <listitem>

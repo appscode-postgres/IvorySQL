@@ -267,6 +267,7 @@ RESET ivorysql.iso_datetime_io;
 CREATE TABLE tz_binary (t TIMESTAMP WITH TIME ZONE);
 SELECT sys.oratimestamptz_send(TIMESTAMP '2000-01-01 01:00:00 Europe/Berlin') AS region,
     sys.oratimestamptz_send(TIMESTAMP '2000-01-01 01:00:00 -01:00') AS offset;
+SELECT sys.oratimestamptz_send(TIMESTAMP '1850-01-01 12:00:00 Europe/Berlin') AS region;
 DROP TABLE tz_binary;
 
 -- views, defaults and constraints keep the time zone
@@ -354,7 +355,7 @@ COPY tz_copied FROM stdin (FORMAT csv);
 \.
 SET ivorysql.compatible_mode = oracle;
 COPY tz_copied FROM stdin;
-4	0044-03-15 12:00:00.000000 +00:49:56 BC Europe/Rome	\N
+4	0044-03-15 12:00:00.000000 +00:49 BC Europe/Rome	\N
 \.
 COPY (SELECT id, t, CAST(t AS varchar2(60)) AS c FROM tz_copied ORDER BY id) TO stdout;
 SELECT c.id, c.t - o.t AS difference, to_char(c.t, 'TZR TZD') AS zone, c.a
@@ -370,3 +371,27 @@ SELECT to_char(t), TO_TIMESTAMP_TZ(to_char(t)) - t AS difference FROM tz_copied 
 SELECT XMLELEMENT("t", t) FROM tz_copied WHERE id = 1;
 DROP TABLE tz_copied;
 DROP TABLE tz_copy;
+
+-- The offset of a region has whole minutes, also before standard time
+SET nls_timestamp_tz_format = 'SYYYY-MM-DD HH24:MI:SS TZR TZH:TZM';
+CREATE TABLE tz_old (id NUMBER, t TIMESTAMP WITH TIME ZONE);
+INSERT INTO tz_old VALUES (1, TIMESTAMP '1850-01-01 12:00:00 Europe/Berlin');
+INSERT INTO tz_old VALUES (2, TIMESTAMP '1850-01-01 12:00:00 America/New_York');
+INSERT INTO tz_old VALUES (3, TIMESTAMP '1850-01-01 12:00:00 Asia/Tokyo');
+INSERT INTO tz_old VALUES (4, TIMESTAMP '1971-06-01 12:00:00 Africa/Monrovia');
+INSERT INTO tz_old VALUES (5, TO_TIMESTAMP_TZ('-0044-03-15 12:00:00 Europe/Rome', 'SYYYY-MM-DD HH24:MI:SS TZR'));
+INSERT INTO tz_old VALUES (6, FROM_TZ(TIMESTAMP '1850-01-01 12:00:00', 'Europe/Berlin'));
+SELECT id, t, to_char(sys_extract_utc(t), 'SYYYY-MM-DD HH24:MI:SS') AS utc, CAST(t AS TIMESTAMP(0)) AS local FROM tz_old ORDER BY id;
+ALTER SESSION SET TIME_ZONE = 'Europe/Berlin';
+SELECT id FROM tz_old WHERE t = TIMESTAMP '1850-01-01 12:00:00' ORDER BY id;
+RESET nls_timestamp_tz_format;
+CREATE TABLE tz_old2 (LIKE tz_old);
+SET ivorysql.compatible_mode = pg;
+SELECT id, t FROM tz_old ORDER BY id;
+SET ivorysql.compatible_mode = oracle;
+-- (the default format doesn't show BC)
+INSERT INTO tz_old2 SELECT id, to_char(t) FROM tz_old WHERE id <> 5;
+SELECT count(*) FROM tz_old o JOIN tz_old2 n ON n.id = o.id AND n.t = o.t;
+ALTER SESSION SET TIME_ZONE = 'UTC';
+DROP TABLE tz_old;
+DROP TABLE tz_old2;

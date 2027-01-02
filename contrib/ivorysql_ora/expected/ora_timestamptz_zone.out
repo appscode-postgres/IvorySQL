@@ -651,9 +651,9 @@ SELECT '2026-10-25 02:30:00.000000+02:00 Europe/Berlin'::sys.oratimestamptz AS s
 
 SELECT '0044-03-15 12:00:00.000000+00:49 BC Europe/Rome'::sys.oratimestamptz AS bc,
     '2026-07-01 14:00:00.000000+00:00'::sys.oratimestamptz AS old_server;
-                         bc                         |            old_server            
-----------------------------------------------------+----------------------------------
- 0044-03-15 12:00:56.000000+00:49:56 BC Europe/Rome | 2026-07-01 14:00:00.000000+00:00
+                       bc                        |            old_server            
+-------------------------------------------------+----------------------------------
+ 0044-03-15 12:00:00.000000+00:49 BC Europe/Rome | 2026-07-01 14:00:00.000000+00:00
 (1 row)
 
 SELECT '2026-10-25 02:30:00.000000+02:00 Europe/Nowhere'::sys.oratimestamptz;
@@ -669,6 +669,12 @@ SELECT sys.oratimestamptz_send(TIMESTAMP '2000-01-01 01:00:00 Europe/Berlin') AS
                         region                        |           offset           
 ------------------------------------------------------+----------------------------
  \x000000000000000000000e104575726f70652f4265726c696e | \x00000001ad274800fffff1f0
+(1 row)
+
+SELECT sys.oratimestamptz_send(TIMESTAMP '1850-01-01 12:00:00 Europe/Berlin') AS region;
+                        region                        
+------------------------------------------------------
+ \xffef2eef0b71fd0000000c6c4575726f70652f4265726c696e
 (1 row)
 
 DROP TABLE tz_binary;
@@ -807,13 +813,13 @@ COPY tz_copy TO stdout;
 1	2026-10-25 02:30:00.000000 +02:00 Europe/Berlin	{"2026-07-01 12:00:00.000000 +00:00 UTC"}
 2	2026-10-25 02:30:00.000000 +01:00 Europe/Berlin	\N
 3	2026-10-25 02:30:00.000000 -08:00	\N
-4	0044-03-15 12:00:00.000000 +00:49:56 BC Europe/Rome	\N
+4	0044-03-15 12:00:00.000000 +00:49 BC Europe/Rome	\N
 SET ivorysql.compatible_mode = pg;
 COPY tz_copy TO stdout (FORMAT csv);
 1,2026-10-25 02:30:00.000000 +02:00 Europe/Berlin,"{""2026-07-01 12:00:00.000000 +00:00 UTC""}"
 2,2026-10-25 02:30:00.000000 +01:00 Europe/Berlin,
 3,2026-10-25 02:30:00.000000 -08:00,
-4,0044-03-15 12:00:00.000000 +00:49:56 BC Europe/Rome,
+4,0044-03-15 12:00:00.000000 +00:49 BC Europe/Rome,
 SELECT id, t FROM tz_copy ORDER BY id;
  id |                 t                 
 ----+-----------------------------------
@@ -831,7 +837,7 @@ COPY (SELECT id, t, CAST(t AS varchar2(60)) AS c FROM tz_copied ORDER BY id) TO 
 1	2026-10-25 02:30:00.000000 +02:00 Europe/Berlin	2026-10-25 02:30:00.000000 EUROPE/BERLIN
 2	2026-10-25 02:30:00.000000 +01:00 Europe/Berlin	2026-10-25 02:30:00.000000 EUROPE/BERLIN
 3	2026-10-25 02:30:00.000000 -08:00	2026-10-25 02:30:00.000000 -08:00
-4	0044-03-15 12:00:00.000000 +00:49:56 BC Europe/Rome	0044-03-15 12:00:00.000000 EUROPE/ROME
+4	0044-03-15 12:00:00.000000 +00:49 BC Europe/Rome	0044-03-15 12:00:00.000000 EUROPE/ROME
 SELECT c.id, c.t - o.t AS difference, to_char(c.t, 'TZR TZD') AS zone, c.a
   FROM tz_copy o JOIN tz_copied c ON c.id = o.id ORDER BY c.id;
  id |          difference           |        zone        |                 a                  
@@ -871,3 +877,57 @@ SELECT XMLELEMENT("t", t) FROM tz_copied WHERE id = 1;
 
 DROP TABLE tz_copied;
 DROP TABLE tz_copy;
+-- The offset of a region has whole minutes, also before standard time
+SET nls_timestamp_tz_format = 'SYYYY-MM-DD HH24:MI:SS TZR TZH:TZM';
+CREATE TABLE tz_old (id NUMBER, t TIMESTAMP WITH TIME ZONE);
+INSERT INTO tz_old VALUES (1, TIMESTAMP '1850-01-01 12:00:00 Europe/Berlin');
+INSERT INTO tz_old VALUES (2, TIMESTAMP '1850-01-01 12:00:00 America/New_York');
+INSERT INTO tz_old VALUES (3, TIMESTAMP '1850-01-01 12:00:00 Asia/Tokyo');
+INSERT INTO tz_old VALUES (4, TIMESTAMP '1971-06-01 12:00:00 Africa/Monrovia');
+INSERT INTO tz_old VALUES (5, TO_TIMESTAMP_TZ('-0044-03-15 12:00:00 Europe/Rome', 'SYYYY-MM-DD HH24:MI:SS TZR'));
+INSERT INTO tz_old VALUES (6, FROM_TZ(TIMESTAMP '1850-01-01 12:00:00', 'Europe/Berlin'));
+SELECT id, t, to_char(sys_extract_utc(t), 'SYYYY-MM-DD HH24:MI:SS') AS utc, CAST(t AS TIMESTAMP(0)) AS local FROM tz_old ORDER BY id;
+ id |                      t                      |         utc          |           local            
+----+---------------------------------------------+----------------------+----------------------------
+ 1  | 1850-01-01 12:00:00 EUROPE/BERLIN +00:53    | 1850-01-01 11:07:00  | 1850-01-01 12:00:00.000000
+ 2  | 1850-01-01 12:00:00 AMERICA/NEW_YORK -04:56 | 1850-01-01 16:56:00  | 1850-01-01 12:00:00.000000
+ 3  | 1850-01-01 12:00:00 ASIA/TOKYO +09:18       | 1850-01-01 02:42:00  | 1850-01-01 12:00:00.000000
+ 4  | 1971-06-01 12:00:00 AFRICA/MONROVIA -00:44  | 1971-06-01 12:44:00  | 1971-06-01 12:00:00.000000
+ 5  | -0044-03-15 12:00:00 EUROPE/ROME +00:49     | -0044-03-15 11:11:00 | 0044-03-15 12:00:00.000000
+ 6  | 1850-01-01 12:00:00 EUROPE/BERLIN +00:53    | 1850-01-01 11:07:00  | 1850-01-01 12:00:00.000000
+(6 rows)
+
+ALTER SESSION SET TIME_ZONE = 'Europe/Berlin';
+SELECT id FROM tz_old WHERE t = TIMESTAMP '1850-01-01 12:00:00' ORDER BY id;
+ id 
+----
+ 1
+ 6
+(2 rows)
+
+RESET nls_timestamp_tz_format;
+CREATE TABLE tz_old2 (LIKE tz_old);
+SET ivorysql.compatible_mode = pg;
+SELECT id, t FROM tz_old ORDER BY id;
+ id |                 t                 
+----+-----------------------------------
+ 1  | 1850-01-01 12:00:00.000000 +00:53
+ 2  | 1850-01-01 12:00:00.000000 -04:56
+ 3  | 1850-01-01 12:00:00.000000 +09:18
+ 4  | 1971-06-01 12:00:00.000000 -00:44
+ 5  | 0044-03-15 12:00:00.000000 +00:49
+ 6  | 1850-01-01 12:00:00.000000 +00:53
+(6 rows)
+
+SET ivorysql.compatible_mode = oracle;
+-- (the default format doesn't show BC)
+INSERT INTO tz_old2 SELECT id, to_char(t) FROM tz_old WHERE id <> 5;
+SELECT count(*) FROM tz_old o JOIN tz_old2 n ON n.id = o.id AND n.t = o.t;
+ count 
+-------
+     5
+(1 row)
+
+ALTER SESSION SET TIME_ZONE = 'UTC';
+DROP TABLE tz_old;
+DROP TABLE tz_old2;
