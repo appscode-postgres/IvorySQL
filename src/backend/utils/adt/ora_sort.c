@@ -4,8 +4,9 @@
  *	  Sort strings in the order of NLS_SORT
  *
  * NLS_SORT = GERMAN or FRENCH changes the order of ORDER BY, also in window
- * functions and aggregates, but not which strings are equal, or what < and >
- * say.  So the collation of the database stays, and before a query is planned,
+ * functions and aggregates, but not what < and > say, or which strings are equal,
+ * except in PARTITION BY and DISTINCT of window functions; see ora_compare.c for
+ * the rest.  So the collation of the database stays, and before a query is planned,
  * its sort expressions are replaced by keys, the results of a function that
  * NLSSORT uses, too.  An index on NLSSORT(column, 'NLS_SORT=GERMAN') has the
  * same keys.
@@ -40,8 +41,11 @@
 #include "parser/parse_coerce.h"
 #include "parser/parse_func.h"
 #include "parser/parse_oper.h"
+#include "parser/parsetree.h"
 #include "rewrite/rewriteManip.h"
+#include "utils/builtins.h"
 #include "utils/lsyscache.h"
+#include "utils/ora_errnum.h"
 #include "utils/ora_nls.h"
 #include "utils/syscache.h"
 
@@ -289,6 +293,23 @@ has_sort_key(Node *expr)
 }
 
 /*
+ * LOBs have no keys, so equal ones can't be found by NLS_SORT.  Oracle doesn't
+ * support them in these clauses at all.
+ */
+static void
+check_not_lob(Node *expr)
+{
+	Oid			type = exprType(expr);
+
+	if (type == CLOBOID || type == NCLOBOID || type == LONGOID)
+		ereport(ERROR,
+				(ora_errcode(22848),
+				 errmsg("ORA-22848: GROUP BY, DISTINCT, PARTITION BY and set operations are not supported for type %s with this NLS_SORT",
+						format_type_be(type)),
+				 errhint("Use the function TO_CHAR.")));
+}
+
+/*
  * Make the call that computes the key of a string, or return NULL if the
  * extension doesn't have the function yet.  All users of this must get the same
  * expression, because it's compared with that of an index.
@@ -459,6 +480,16 @@ without_sort_collation(Node *expr)
 	return expr;
 }
 
+/* The collation that tells a function the sort, or InvalidOid */
+Oid
+ora_sort_collation(OraSort sort)
+{
+	return get_collation_oid(list_make2(makeString("sys"),
+										makeString(psprintf(SORT_COLLATION "%d",
+															(int) sort))),
+							 true);
+}
+
 /*
  * Find the operators that compare the keys of two strings of a type, and the
  * collation that tells them the sort.  Returns false if the extension doesn't
@@ -471,10 +502,7 @@ get_key_operators(Oid type, bool reverse, OraSort sort,
 	type = getBaseType(type);
 	if (type != ORACHARCHAROID && type != ORACHARBYTEOID && type != BPCHAROID)
 		type = TEXTOID;
-	*collation = get_collation_oid(list_make2(makeString("sys"),
-											  makeString(psprintf(SORT_COLLATION "%d",
-																  (int) sort))),
-								   true);
+	*collation = ora_sort_collation(sort);
 	*sortop = OpernameGetOprid(list_make2(makeString("sys"),
 										  makeString(reverse ? "|>|" : "|<|")),
 							   type, type);
@@ -516,8 +544,21 @@ sort_in_place(SortGroupClause *clause, TargetEntry *tle, OraSort sort)
 	result = copyObject(clause);
 	result->sortop = sortop;
 	result->eqop = eqop;
-	result->hashable = false;
+	result->hashable = op_hashjoinable(eqop, exprType((Node *) tle->expr));
 	return result;
+}
+
+/* Does an operator compare the keys of strings? */
+bool
+ora_is_key_equality(Oid opno)
+{
+	char	   *name;
+
+	if (opno < FirstUnpinnedObjectId)
+		return false;
+	name = get_opname(opno);
+	return name != NULL && strcmp(name, "|=|") == 0 &&
+		get_func_namespace(get_opcode(opno)) == get_namespace_oid("sys", true);
 }
 
 static bool
@@ -542,6 +583,7 @@ typedef struct SortKeys
 	List	   *orders;			/* lists of clauses that get the keys */
 	List	   *others;			/* lists of clauses that stay as they are */
 	bool		in_place;		/* can't the target list get keys? */
+	bool		equality;		/* find equal strings, or only sort them? */
 	List	   *refs;			/* references of entries that have a key now */
 	List	   *exprs;			/* their expressions */
 	List	   *key_refs;		/* references of the keys */
@@ -601,6 +643,8 @@ use_sort_key(SortGroupClause *clause, SortKeys *keys)
 		expr = without_sort_collation((Node *) tle->expr);
 	}
 
+	if (keys->equality)
+		check_not_lob(expr);
 	result = key_clause(clause, expr);
 	if (result == NULL)
 		return clause;
@@ -609,11 +653,19 @@ use_sort_key(SortGroupClause *clause, SortKeys *keys)
 		 ((keys->in_place || is_computed_once(expr)) && !can_be_replaced(tle, keys))))
 	{
 		result = sort_in_place(clause, tle, keys->sort);
+		if (result == NULL && keys->equality)
+			ora_old_extension();
 		return result ? result : clause;
 	}
 	if (pos < 0)
 	{
-		key = ora_sort_key_expr(copyObject(expr), keys->sort);
+		/* Strings are only equal if their whole keys are */
+		if (keys->equality)
+			key = ora_string_function_expr("_ora_whole_key", copyObject(expr), keys->sort);
+		else
+			key = ora_sort_key_expr(copyObject(expr), keys->sort);
+		if (key == NULL && keys->equality)
+			ora_old_extension();
 		if (key == NULL)
 			return clause;
 		pos = list_length(keys->refs);
@@ -677,6 +729,36 @@ sort_aggregate(List **tlist, List **order, List **distinct, OraSort sort)
 }
 
 /*
+ * DISTINCT of an aggregate if strings with the same key are equal.  The key takes
+ * the place of the string in ORDER BY, too, as both start with the same clauses.
+ */
+static void
+distinct_aggregate(List **tlist, List **order, List **distinct, OraSort sort)
+{
+	SortKeys	keys = {.sort = sort, .tlist = tlist, .equality = true};
+	List	   *new_order = NIL;
+
+	if (ora_sort_is_exact(sort))
+		return;
+	keys.orders = list_make1(*distinct);
+	*distinct = use_sort_keys(*distinct, &keys);
+	foreach_node(SortGroupClause, clause, *order)
+	{
+		if (list_member_int(keys.refs, (int) clause->tleSortGroupRef))
+			clause = use_sort_key(clause, &keys);
+		new_order = lappend(new_order, clause);
+	}
+	*order = new_order;
+}
+
+void
+ora_distinct_aggref(Aggref *agg, OraSort sort)
+{
+	if (agg->aggdistinct != NIL)
+		distinct_aggregate(&agg->args, &agg->aggorder, &agg->aggdistinct, sort);
+}
+
+/*
  * Change an aggregate, which must be a copy.  Those with a sort of their own,
  * such as PERCENTILE_DISC, return one of the strings or compare them, and stay
  * as they are.
@@ -688,13 +770,18 @@ ora_sort_aggref(Aggref *agg, OraSort sort)
 		sort_aggregate(&agg->args, &agg->aggorder, &agg->aggdistinct, sort);
 }
 
-/* The same for one with OVER, where references are positions of arguments */
+/*
+ * The same for one with OVER, where references are positions of arguments.  Here
+ * NLS_SORT also decides which strings are equal for DISTINCT, unless "fixed" is
+ * true.
+ */
 void
-ora_sort_windowfunc(WindowFunc *wfunc, OraSort sort)
+ora_sort_windowfunc(WindowFunc *wfunc, OraSort sort, bool fixed)
 {
 	List	   *tlist = NIL;
 
-	if (wfunc->winorder == NIL || AGGKIND_IS_ORDERED_SET(wfunc->winaggkind))
+	if ((wfunc->winorder == NIL && wfunc->windistinct == NIL) ||
+		AGGKIND_IS_ORDERED_SET(wfunc->winaggkind))
 		return;
 
 	foreach_ptr(Expr, arg, wfunc->args)
@@ -706,7 +793,10 @@ ora_sort_windowfunc(WindowFunc *wfunc, OraSort sort)
 		tle->ressortgroupref = argno;
 		tlist = lappend(tlist, tle);
 	}
-	sort_aggregate(&tlist, &wfunc->winorder, &wfunc->windistinct, sort);
+	if (wfunc->windistinct != NIL && !fixed)
+		distinct_aggregate(&tlist, &wfunc->winorder, &wfunc->windistinct, sort);
+	if (wfunc->winorder != NIL)
+		sort_aggregate(&tlist, &wfunc->winorder, &wfunc->windistinct, sort);
 	wfunc->args = NIL;
 	foreach_node(TargetEntry, tle, tlist)
 	{
@@ -864,13 +954,136 @@ sort_recursion(SetOperationStmt *sos, OraSort sort)
 	sos->oraRecursion = recursion;
 }
 
+/* Find equal strings by their keys, in place of the string itself */
+static SortGroupClause *
+group_in_place(SortGroupClause *clause, TargetEntry *tle, OraSort sort)
+{
+	SortGroupClause *result;
+
+	check_not_lob((Node *) tle->expr);
+	if (key_clause(clause, without_sort_collation((Node *) tle->expr)) == NULL)
+		return clause;
+	result = sort_in_place(clause, tle, sort);
+	if (result == NULL)
+		ora_old_extension();
+	return result;
+}
+
+static void
+group_set_operation(Node *node, OraSort sort)
+{
+	SetOperationStmt *stmt = (SetOperationStmt *) node;
+	ListCell   *type,
+			   *collation,
+			   *group;
+	List	   *collations = NIL;
+	List	   *groups = NIL;
+
+	if (!IsA(node, SetOperationStmt))
+		return;
+	group_set_operation(stmt->larg, sort);
+	group_set_operation(stmt->rarg, sort);
+	if (stmt->groupClauses == NIL)
+		return;					/* UNION ALL */
+
+	forthree(type, stmt->colTypes, collation, stmt->colCollations,
+			 group, stmt->groupClauses)
+	{
+		Var		   *var = makeVar(1, 1, lfirst_oid(type), -1, lfirst_oid(collation), 0);
+		TargetEntry *tle = makeTargetEntry((Expr *) var, 1, NULL, false);
+
+		groups = lappend(groups, group_in_place(lfirst(group), tle, sort));
+		collations = lappend_oid(collations, exprCollation((Node *) tle->expr));
+	}
+	stmt->colCollations = collations;
+	stmt->groupClauses = groups;
+}
+
+/*
+ * With NLS_COMP = LINGUISTIC, find equal strings by NLS_SORT in GROUP BY, DISTINCT
+ * and set operations.  Any one of them is in the result.  The query is a copy, but
+ * the clauses in it are not.
+ */
+void
+ora_group_query(Query *query, OraSort sort)
+{
+	List	   *clauses = NIL;
+
+	if (ora_sort_is_exact(sort))
+		return;
+
+	foreach_node(SortGroupClause, clause, query->groupClause)
+	{
+		TargetEntry *tle = get_sortgroupclause_tle(clause, query->targetList);
+		Var		   *var = (Var *) tle->expr;
+		RangeTblEntry *rte;
+
+		/* The expression can be in an RTE of its own */
+		if (IsA(var, Var) && var->varlevelsup == 0 && var->varattno > 0 &&
+			(rte = rt_fetch(var->varno, query->rtable))->rtekind == RTE_GROUP)
+		{
+			ListCell   *expr = list_nth_cell(rte->groupexprs, var->varattno - 1);
+
+			tle = makeTargetEntry(lfirst(expr), 1, NULL, false);
+			clause = group_in_place(clause, tle, sort);
+			lfirst(expr) = tle->expr;
+		}
+		else
+			clause = group_in_place(clause, tle, sort);
+		clauses = lappend(clauses, clause);
+	}
+	query->groupClause = clauses;
+
+	clauses = NIL;
+	foreach_node(SortGroupClause, clause, query->distinctClause)
+	{
+		TargetEntry *tle = get_sortgroupclause_tle(clause, query->targetList);
+		SortGroupClause *result = group_in_place(clause, tle, sort);
+
+		if (result != clause && query->hasDistinctOn)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("%s is not supported with NLS_COMP = LINGUISTIC and this NLS_SORT",
+							"DISTINCT ON"),
+					 errhint("Use ALTER SESSION SET NLS_COMP = BINARY, or the function NLSSORT.")));
+		clauses = lappend(clauses, result);
+	}
+	query->distinctClause = clauses;
+
+	if (query->setOperations != NULL)
+		group_set_operation(query->setOperations, sort);
+}
+
+/*
+ * PARTITION BY finds equal strings by NLS_SORT, whatever NLS_COMP is.  Here the
+ * strings are still needed, so the keys are other columns.
+ */
+static void
+partition_by_keys(Query *query, OraSort sort)
+{
+	SortKeys	keys = {.sort = sort, .tlist = &query->targetList, .equality = true};
+
+	if (ora_sort_is_exact(sort))
+		return;
+	foreach_node(WindowClause, window, query->windowClause)
+	{
+		keys.orders = lappend(keys.orders, window->partitionClause);
+		keys.others = lappend(keys.others, window->orderClause);
+	}
+	keys.others = lappend(keys.others, query->groupClause);
+	keys.others = lappend(keys.others, query->distinctClause);
+	keys.others = lappend(keys.others, query->sortClause);
+	foreach_node(WindowClause, window, query->windowClause)
+		window->partitionClause = use_sort_keys(window->partitionClause, &keys);
+}
+
 /*
  * Change what a query is sorted by.  The query is a copy, but the clauses in it
- * are not.  The strings in its select list stay, and so does everything that
- * finds equal strings: DISTINCT, GROUP BY, PARTITION BY and set operations.
+ * are not.  The strings in its select list stay, and so does what finds equal
+ * strings, except PARTITION BY if "fixed" is false.
  */
 Query *
-ora_sort_query(Query *query, OraSort sort)
+ora_sort_query(Query *query, OraSort sort, bool fixed)
 {
 	SortKeys	keys = {.sort = sort, .tlist = &query->targetList};
 	bool		has_keys = false;
@@ -894,6 +1107,8 @@ ora_sort_query(Query *query, OraSort sort)
 		(query->sortClause == NIL && query->windowClause == NIL))
 		return query;
 
+	if (!fixed)
+		partition_by_keys(query, sort);
 	foreach_node(WindowClause, window, query->windowClause)
 	{
 		keys.orders = lappend(keys.orders, window->orderClause);
@@ -906,7 +1121,7 @@ ora_sort_query(Query *query, OraSort sort)
 	foreach_node(SortGroupClause, clause, query->sortClause)
 	{
 		TargetEntry *tle = get_sortgroupclause_tle(clause, query->targetList);
-		Node	   *expr = (Node *) tle->expr;
+		Node	   *expr = without_sort_collation((Node *) tle->expr);
 
 		if (key_clause(clause, expr) == NULL)
 			continue;

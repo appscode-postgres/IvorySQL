@@ -1857,7 +1857,7 @@ CREATE OPERATOR sys.|<=| (
 CREATE OPERATOR sys.|=| (
   LEFTARG = pg_catalog.text, RIGHTARG = pg_catalog.text, FUNCTION = sys._ora_sort_eq,
   COMMUTATOR = OPERATOR(sys.|=|),
-  RESTRICT = pg_catalog.eqsel, JOIN = pg_catalog.eqjoinsel, MERGES);
+  RESTRICT = pg_catalog.eqsel, JOIN = pg_catalog.eqjoinsel, HASHES, MERGES);
 
 CREATE OPERATOR sys.|>=| (
   LEFTARG = pg_catalog.text, RIGHTARG = pg_catalog.text, FUNCTION = sys._ora_sort_ge,
@@ -1911,7 +1911,7 @@ CREATE OPERATOR sys.|<=| (
 CREATE OPERATOR sys.|=| (
   LEFTARG = pg_catalog.bpchar, RIGHTARG = pg_catalog.bpchar, FUNCTION = sys._ora_sort_eq,
   COMMUTATOR = OPERATOR(sys.|=|),
-  RESTRICT = pg_catalog.eqsel, JOIN = pg_catalog.eqjoinsel, MERGES);
+  RESTRICT = pg_catalog.eqsel, JOIN = pg_catalog.eqjoinsel, HASHES, MERGES);
 
 CREATE OPERATOR sys.|>=| (
   LEFTARG = pg_catalog.bpchar, RIGHTARG = pg_catalog.bpchar, FUNCTION = sys._ora_sort_ge,
@@ -1965,7 +1965,7 @@ CREATE OPERATOR sys.|<=| (
 CREATE OPERATOR sys.|=| (
   LEFTARG = sys.oracharchar, RIGHTARG = sys.oracharchar, FUNCTION = sys._ora_sort_eq,
   COMMUTATOR = OPERATOR(sys.|=|),
-  RESTRICT = pg_catalog.eqsel, JOIN = pg_catalog.eqjoinsel, MERGES);
+  RESTRICT = pg_catalog.eqsel, JOIN = pg_catalog.eqjoinsel, HASHES, MERGES);
 
 CREATE OPERATOR sys.|>=| (
   LEFTARG = sys.oracharchar, RIGHTARG = sys.oracharchar, FUNCTION = sys._ora_sort_ge,
@@ -2019,7 +2019,7 @@ CREATE OPERATOR sys.|<=| (
 CREATE OPERATOR sys.|=| (
   LEFTARG = sys.oracharbyte, RIGHTARG = sys.oracharbyte, FUNCTION = sys._ora_sort_eq,
   COMMUTATOR = OPERATOR(sys.|=|),
-  RESTRICT = pg_catalog.eqsel, JOIN = pg_catalog.eqjoinsel, MERGES);
+  RESTRICT = pg_catalog.eqsel, JOIN = pg_catalog.eqjoinsel, HASHES, MERGES);
 
 CREATE OPERATOR sys.|>=| (
   LEFTARG = sys.oracharbyte, RIGHTARG = sys.oracharbyte, FUNCTION = sys._ora_sort_ge,
@@ -2035,6 +2035,120 @@ CREATE OPERATOR CLASS sys._ora_sort_oracharbyte_ops FOR TYPE sys.oracharbyte USI
   OPERATOR 1 sys.|<|, OPERATOR 2 sys.|<=|, OPERATOR 3 sys.|=|, OPERATOR 4 sys.|>=|, OPERATOR 5 sys.|>|,
   FUNCTION 1 sys._ora_sort_cmp(sys.oracharbyte, sys.oracharbyte),
   FUNCTION 2 (sys.oracharbyte, sys.oracharbyte) sys._ora_sort_char_sortsupport(pg_catalog.internal);
+
+/* To find equal strings with them, and for MIN, MAX, GREATEST and LEAST */
+CREATE FUNCTION sys._ora_sort_hash(pg_catalog.text) RETURNS pg_catalog.int4
+AS 'MODULE_PATHNAME', 'ora_sort_hash'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_hash(pg_catalog.text, pg_catalog.int8) RETURNS pg_catalog.int8
+AS 'MODULE_PATHNAME', 'ora_sort_hash_extended'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR CLASS sys._ora_sort_text_hash_ops FOR TYPE pg_catalog.text USING hash AS
+  OPERATOR 1 sys.|=|,
+  FUNCTION 1 sys._ora_sort_hash(pg_catalog.text),
+  FUNCTION 2 sys._ora_sort_hash(pg_catalog.text, pg_catalog.int8);
+
+CREATE FUNCTION sys._ora_sort_smaller(pg_catalog.text, pg_catalog.text) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ora_sort_smaller'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys._ora_min(pg_catalog.text) (
+  SFUNC = sys._ora_sort_smaller, STYPE = pg_catalog.text, COMBINEFUNC = sys._ora_sort_smaller, PARALLEL = SAFE);
+
+CREATE FUNCTION sys._ora_sort_larger(pg_catalog.text, pg_catalog.text) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ora_sort_larger'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys._ora_max(pg_catalog.text) (
+  SFUNC = sys._ora_sort_larger, STYPE = pg_catalog.text, COMBINEFUNC = sys._ora_sort_larger, PARALLEL = SAFE);
+
+CREATE FUNCTION sys._ora_sort_hash(pg_catalog.bpchar) RETURNS pg_catalog.int4
+AS 'MODULE_PATHNAME', 'ora_sort_hash'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_hash(pg_catalog.bpchar, pg_catalog.int8) RETURNS pg_catalog.int8
+AS 'MODULE_PATHNAME', 'ora_sort_hash_extended'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR CLASS sys._ora_sort_bpchar_hash_ops FOR TYPE pg_catalog.bpchar USING hash AS
+  OPERATOR 1 sys.|=|,
+  FUNCTION 1 sys._ora_sort_hash(pg_catalog.bpchar),
+  FUNCTION 2 sys._ora_sort_hash(pg_catalog.bpchar, pg_catalog.int8);
+
+CREATE FUNCTION sys._ora_sort_smaller(pg_catalog.bpchar, pg_catalog.bpchar) RETURNS pg_catalog.bpchar
+AS 'MODULE_PATHNAME', 'ora_sort_smaller'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys._ora_min(pg_catalog.bpchar) (
+  SFUNC = sys._ora_sort_smaller, STYPE = pg_catalog.bpchar, COMBINEFUNC = sys._ora_sort_smaller, PARALLEL = SAFE);
+
+CREATE FUNCTION sys._ora_sort_larger(pg_catalog.bpchar, pg_catalog.bpchar) RETURNS pg_catalog.bpchar
+AS 'MODULE_PATHNAME', 'ora_sort_larger'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys._ora_max(pg_catalog.bpchar) (
+  SFUNC = sys._ora_sort_larger, STYPE = pg_catalog.bpchar, COMBINEFUNC = sys._ora_sort_larger, PARALLEL = SAFE);
+
+CREATE FUNCTION sys._ora_sort_hash(sys.oracharchar) RETURNS pg_catalog.int4
+AS 'MODULE_PATHNAME', 'ora_sort_hash'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_hash(sys.oracharchar, pg_catalog.int8) RETURNS pg_catalog.int8
+AS 'MODULE_PATHNAME', 'ora_sort_hash_extended'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR CLASS sys._ora_sort_oracharchar_hash_ops FOR TYPE sys.oracharchar USING hash AS
+  OPERATOR 1 sys.|=|,
+  FUNCTION 1 sys._ora_sort_hash(sys.oracharchar),
+  FUNCTION 2 sys._ora_sort_hash(sys.oracharchar, pg_catalog.int8);
+
+CREATE FUNCTION sys._ora_sort_smaller(sys.oracharchar, sys.oracharchar) RETURNS sys.oracharchar
+AS 'MODULE_PATHNAME', 'ora_sort_smaller'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys._ora_min(sys.oracharchar) (
+  SFUNC = sys._ora_sort_smaller, STYPE = sys.oracharchar, COMBINEFUNC = sys._ora_sort_smaller, PARALLEL = SAFE);
+
+CREATE FUNCTION sys._ora_sort_larger(sys.oracharchar, sys.oracharchar) RETURNS sys.oracharchar
+AS 'MODULE_PATHNAME', 'ora_sort_larger'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys._ora_max(sys.oracharchar) (
+  SFUNC = sys._ora_sort_larger, STYPE = sys.oracharchar, COMBINEFUNC = sys._ora_sort_larger, PARALLEL = SAFE);
+
+CREATE FUNCTION sys._ora_sort_hash(sys.oracharbyte) RETURNS pg_catalog.int4
+AS 'MODULE_PATHNAME', 'ora_sort_hash'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION sys._ora_sort_hash(sys.oracharbyte, pg_catalog.int8) RETURNS pg_catalog.int8
+AS 'MODULE_PATHNAME', 'ora_sort_hash_extended'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR CLASS sys._ora_sort_oracharbyte_hash_ops FOR TYPE sys.oracharbyte USING hash AS
+  OPERATOR 1 sys.|=|,
+  FUNCTION 1 sys._ora_sort_hash(sys.oracharbyte),
+  FUNCTION 2 sys._ora_sort_hash(sys.oracharbyte, pg_catalog.int8);
+
+CREATE FUNCTION sys._ora_sort_smaller(sys.oracharbyte, sys.oracharbyte) RETURNS sys.oracharbyte
+AS 'MODULE_PATHNAME', 'ora_sort_smaller'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys._ora_min(sys.oracharbyte) (
+  SFUNC = sys._ora_sort_smaller, STYPE = sys.oracharbyte, COMBINEFUNC = sys._ora_sort_smaller, PARALLEL = SAFE);
+
+CREATE FUNCTION sys._ora_sort_larger(sys.oracharbyte, sys.oracharbyte) RETURNS sys.oracharbyte
+AS 'MODULE_PATHNAME', 'ora_sort_larger'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE AGGREGATE sys._ora_max(sys.oracharbyte) (
+  SFUNC = sys._ora_sort_larger, STYPE = sys.oracharbyte, COMBINEFUNC = sys._ora_sort_larger, PARALLEL = SAFE);
+
+CREATE FUNCTION sys._ora_greatest(strings pg_catalog.text[], largest pg_catalog.bool,
+  skip_nulls pg_catalog.bool, is_char pg_catalog.bool) RETURNS pg_catalog.text
+AS 'MODULE_PATHNAME', 'ora_sort_greatest'
+LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 CREATE FUNCTION sys.ora_check_nls_case(pg_catalog.text, nlsparam pg_catalog.text)
 RETURNS pg_catalog.text

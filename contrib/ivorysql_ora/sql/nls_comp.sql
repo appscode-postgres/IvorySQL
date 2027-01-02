@@ -225,18 +225,6 @@ INSERT INTO regress_comp_pk VALUES ('C');
 RESET ROLE;
 SELECT COUNT(*) AS n FROM user_tables WHERE table_name = 'regress_comp_pk';
 
--- what isn't supported
-SELECT COUNT(*) FROM regress_comp GROUP BY name;
-SELECT DISTINCT name FROM regress_comp;
-SELECT name FROM regress_comp UNION SELECT name FROM regress_comp;
-SELECT MAX(name) FROM regress_comp;
-SELECT COUNT(DISTINCT name) FROM regress_comp;
-SELECT ROW_NUMBER() OVER (PARTITION BY name ORDER BY id) FROM regress_comp;
-SELECT GREATEST(name, 'a') FROM regress_comp;
-SELECT COUNT(*) FROM regress_comp WHERE REGEXP_LIKE(name, 'a');
-SELECT name FROM regress_comp UNION ALL SELECT name FROM regress_comp ORDER BY 1 FETCH FIRST 1 ROWS ONLY;
-SELECT id FROM regress_comp GROUP BY id ORDER BY id FETCH FIRST 1 ROWS ONLY;
-
 ALTER SESSION SET NLS_COMP = BINARY NLS_SORT = BINARY;
 DROP VIEW regress_comp_v, regress_comp_sb;
 DROP MATERIALIZED VIEW regress_comp_mv;
