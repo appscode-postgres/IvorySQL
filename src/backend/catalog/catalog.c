@@ -794,3 +794,21 @@ pg_stop_making_pinned_objects(PG_FUNCTION_ARGS)
 
 	PG_RETURN_VOID();
 }
+
+/*
+ * SQL callable interface for StopGeneratingInitdbObjectIds().  Only for initdb,
+ * too.
+ */
+Datum
+pg_stop_making_initdb_objects(PG_FUNCTION_ARGS)
+{
+	if (!superuser())
+		ereport(ERROR,
+				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+				 errmsg("must be superuser to call %s()",
+						"pg_stop_making_initdb_objects")));
+
+	StopGeneratingInitdbObjectIds();
+
+	PG_RETURN_VOID();
+}

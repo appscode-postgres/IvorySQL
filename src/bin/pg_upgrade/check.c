@@ -26,6 +26,8 @@ static void check_for_connection_status(ClusterInfo *cluster);
 static void check_for_prepared_transactions(ClusterInfo *cluster);
 static void check_for_isn_and_int8_passing_mismatch(ClusterInfo *cluster);
 static void check_for_new_ivorysql_ora(ClusterInfo *cluster);
+static void find_objects_with_initdb_oids(ClusterInfo *cluster);
+static void check_new_cluster_initdb_oids(ClusterInfo *cluster);
 static void check_for_user_defined_postfix_ops(ClusterInfo *cluster);
 static void check_for_incompatible_polymorphics(ClusterInfo *cluster);
 static void check_for_tables_with_oids(ClusterInfo *cluster);
@@ -666,6 +668,7 @@ check_and_dump_old_cluster(void)
 	check_for_oldestxid_consistency(&old_cluster);
 	check_for_isn_and_int8_passing_mismatch(&old_cluster);
 	check_for_new_ivorysql_ora(&old_cluster);
+	find_objects_with_initdb_oids(&old_cluster);
 
 	if (GET_MAJOR_VERSION(old_cluster.major_version) >= 1700)
 	{
@@ -784,6 +787,7 @@ check_new_cluster(void)
 	get_db_rel_and_slot_infos(&new_cluster);
 
 	check_new_cluster_is_empty();
+	check_new_cluster_initdb_oids(&new_cluster);
 
 	check_loadable_libraries();
 
@@ -1520,6 +1524,175 @@ check_for_new_ivorysql_ora(ClusterInfo *cluster)
 				 "can dump these databases with pg_dump, drop them, perform the upgrade, and\n"
 				 "then restore them.  A list of the databases is in the file:\n"
 				 "    %s", report.path);
+	}
+	else
+		check_ok();
+}
+
+/* An object that a user made, with an OID from the range for initdb */
+typedef struct InitdbOidObject
+{
+	char	   *db_name;
+	char	   *kind;
+	char	   *name;
+	Oid			oid;
+	struct InitdbOidObject *next;
+} InitdbOidObject;
+
+static InitdbOidObject *initdb_oid_objects = NULL;
+
+/*
+ * Callback function for processing results of query for
+ * find_objects_with_initdb_oids()'s UpgradeTask.
+ */
+static void
+process_objects_with_initdb_oids(DbInfo *dbinfo, PGresult *res, void *arg)
+{
+	for (int row = 0; row < PQntuples(res); row++)
+	{
+		InitdbOidObject *object = pg_malloc_object(InitdbOidObject);
+
+		object->db_name = pg_strdup(dbinfo->db_name);
+		object->kind = pg_strdup(PQgetvalue(res, row, 0));
+		object->oid = atooid(PQgetvalue(res, row, 1));
+		object->name = pg_strdup(PQgetvalue(res, row, 2));
+		object->next = initdb_oid_objects;
+		initdb_oid_objects = object;
+	}
+}
+
+/*
+ *	find_objects_with_initdb_oids()
+ *
+ *	In Oracle mode, initdb also uses OIDs from FirstExtraInitdbObjectId.  The OID
+ *	counter of a cluster only gets there after two billion OIDs, but then the
+ *	objects of users can have the same ones.  Remember those whose OIDs must be
+ *	kept, for check_new_cluster_initdb_oids().
+ */
+static void
+find_objects_with_initdb_oids(ClusterInfo *cluster)
+{
+	UpgradeTask *task;
+	char	   *query;
+
+	if (!cluster->controldata.database_mode_is_oracle)
+		return;
+
+	/* The namespace of a TOAST table and its index is that of the table. */
+	query = psprintf("WITH objects(kind, oid, nspname, name) AS ( "
+					 "  SELECT 'type', t.oid, n.nspname, t.typname "
+					 "  FROM pg_catalog.pg_type t "
+					 "  JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace "
+					 "UNION ALL "
+					 "  SELECT k.kind, CASE k.kind WHEN 'relation' THEN c.oid ELSE c.relfilenode END, "
+					 "         n.nspname, c.relname "
+					 "  FROM pg_catalog.pg_class c "
+					 "  CROSS JOIN (VALUES ('relation'), ('file of relation')) k(kind) "
+					 "  LEFT JOIN pg_catalog.pg_index i ON i.indexrelid = c.oid "
+					 "  LEFT JOIN pg_catalog.pg_class t "
+					 "    ON t.reltoastrelid = COALESCE(i.indrelid, c.oid) "
+					 "  JOIN pg_catalog.pg_namespace n "
+					 "    ON n.oid = COALESCE(t.relnamespace, c.relnamespace) "
+					 "  WHERE c.oid >= %u OR c.relfilenode >= %u "
+					 "UNION ALL "
+					 "  SELECT 'enum label', e.oid, n.nspname, e.enumlabel "
+					 "  FROM pg_catalog.pg_enum e "
+					 "  JOIN pg_catalog.pg_type t ON t.oid = e.enumtypid "
+					 "  JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace "
+					 "UNION ALL "
+					 "  SELECT 'role', oid, NULL, rolname FROM pg_catalog.pg_roles "
+					 "  WHERE pg_catalog.current_database() = 'template1' "
+					 "UNION ALL "
+					 "  SELECT 'database', oid, NULL, datname FROM pg_catalog.pg_database "
+					 "  WHERE pg_catalog.current_database() = 'template1' AND "
+					 "        datname <> 'ivorysql' "
+					 ") "
+					 "SELECT kind, oid, pg_catalog.concat_ws('.', nspname, name) "
+					 "FROM objects "
+					 "WHERE oid BETWEEN %u AND %u AND "
+					 "      (nspname IS NULL OR "
+					 "       (nspname NOT IN ('pg_catalog', 'information_schema', 'sys') AND "
+					 "        nspname !~ '^pg_temp_')) "
+					 "ORDER BY 1 DESC, 3 DESC",
+					 FirstExtraInitdbObjectId, FirstExtraInitdbObjectId,
+					 FirstExtraInitdbObjectId, LastExtraInitdbObjectId);
+
+	task = upgrade_task_create();
+	upgrade_task_add_step(task, query, process_objects_with_initdb_oids, true, NULL);
+	upgrade_task_run(task, cluster);
+	upgrade_task_free(task);
+	pg_free(query);
+}
+
+/*
+ *	check_new_cluster_initdb_oids()
+ *
+ *	Does the new cluster itself use an OID that the object of a user must keep?
+ */
+static void
+check_new_cluster_initdb_oids(ClusterInfo *cluster)
+{
+	FILE	   *script = NULL;
+	char		output_path[MAXPGPATH];
+	char	   *query;
+	PGconn	   *conn;
+	PGresult   *res;
+
+	if (initdb_oid_objects == NULL)
+		return;
+
+	prep_status("Checking for OIDs that the new cluster uses itself");
+
+	snprintf(output_path, sizeof(output_path), "%s/%s",
+			 log_opts.basedir, "objects_with_initdb_oids.txt");
+
+	/* All databases of a new cluster have the same objects. */
+	query = psprintf("WITH objects(kind, oid) AS ( "
+					 "  SELECT 'type', oid FROM pg_catalog.pg_type "
+					 "UNION ALL "
+					 "  SELECT 'relation', oid FROM pg_catalog.pg_class "
+					 "UNION ALL "
+					 "  SELECT 'file of relation', relfilenode FROM pg_catalog.pg_class "
+					 "UNION ALL "
+					 "  SELECT 'enum label', oid FROM pg_catalog.pg_enum "
+					 "UNION ALL "
+					 "  SELECT 'role', oid FROM pg_catalog.pg_roles "
+					 "UNION ALL "
+					 "  SELECT 'database', oid FROM pg_catalog.pg_database "
+					 ") "
+					 "SELECT kind, oid FROM objects WHERE oid BETWEEN %u AND %u",
+					 FirstExtraInitdbObjectId, LastExtraInitdbObjectId);
+	conn = connectToServer(cluster, "template1");
+	res = executeQueryOrDie(conn, "%s", query);
+
+	for (InitdbOidObject *object = initdb_oid_objects; object; object = object->next)
+	{
+		for (int row = 0; row < PQntuples(res); row++)
+		{
+			if (object->oid != atooid(PQgetvalue(res, row, 1)) ||
+				strcmp(object->kind, PQgetvalue(res, row, 0)) != 0)
+				continue;
+			if (script == NULL && (script = fopen_priv(output_path, "w")) == NULL)
+				pg_fatal("could not open file \"%s\": %m", output_path);
+			fprintf(script, "In database %s: %s %s (OID %u)\n",
+					object->db_name, object->kind, object->name, object->oid);
+			break;
+		}
+	}
+	PQclear(res);
+	PQfinish(conn);
+	pg_free(query);
+
+	if (script)
+	{
+		fclose(script);
+		pg_log(PG_REPORT, "fatal");
+		pg_fatal("Your installation contains objects with OIDs that the new cluster uses for\n"
+				 "objects of its own.  pg_upgrade can't move them, as it has to keep their OIDs.\n"
+				 "You can create these objects again under other OIDs, or dump their databases\n"
+				 "with pg_dump, drop them, perform the upgrade, and then restore them.  A list of\n"
+				 "the objects is in the file:\n"
+				 "    %s", output_path);
 	}
 	else
 		check_ok();

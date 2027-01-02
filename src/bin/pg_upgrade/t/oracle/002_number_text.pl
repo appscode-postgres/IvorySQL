@@ -78,6 +78,13 @@ INSERT INTO o SELECT level, level - 0.5, NUMTODSINTERVAL(level, 'HOUR') FROM dua
 CREATE INDEX o_to_char ON o (TO_CHAR(n));
 CREATE INDEX o_interval ON o (TO_CHAR(i));
 CREATE INDEX o_ok_date ON o (TO_CHAR(DATE '2026-01-01' + id, 'DD.MM.YYYY'));
+CREATE TABLE c (c char(5), i interval day to second, y interval year to month, n int);
+CREATE INDEX c_char ON c (c);
+CREATE INDEX c_interval ON c (n, i);
+CREATE INDEX c_brin ON c USING brin (i);
+CREATE INDEX c_brin_year ON c USING brin (y);
+CREATE INDEX c_ok_hash ON c USING hash (i);
+CREATE INDEX c_ok_int ON c (n);
 }, connect_to_oraport => 1);
 }
 else
@@ -146,6 +153,16 @@ sub compare_scans
 	is( $new->safe_psql('num "text',
 			"SET enable_seqscan = off; SET enable_bitmapscan = off; $query", @ora),
 		"1", "$index has the row");
+}
+
+# The order of intervals has changed as well, which matters for all indexes that
+# have one.
+if (defined($oldinstall))
+{
+	my @reindex = slurp_file('reindex_char.sql') =~ /^REINDEX INDEX (.*);$/mg;
+	is( "@reindex",
+		'"public"."c_brin" "public"."c_brin_year" "public"."c_char" "public"."c_interval"',
+		'script for indexes on character and interval columns');
 }
 
 $new->start;

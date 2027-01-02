@@ -2,8 +2,10 @@
 # sanitizers.  They find wrong memory accesses that don't change the output of a
 # test.  RELCACHE_FORCE_RELEASE makes the use of a closed relation visible.
 #
+# The job "upgrade" upgrades a cluster of an older version with pg_upgrade.
+#
 # This takes long, so it runs once per night on master.  Start it by hand for
-# another branch, before a merge that changes much C code.
+# another branch, before a merge that changes much C code or the catalogs.
 name: sanitizers
 
 on:
@@ -100,3 +102,64 @@ jobs:
           **/regression.out
           **/output_iso/**/*.diffs
           **/log/postmaster.log
+
+  # The upgrade tests of the other workflows have the same version on both sides.
+  upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    env:
+      # The first version with the present format of ROWID.  A later release can
+      # take its place when nobody uses older ones anymore.
+      OLD_COMMIT: 98c1cf47d48d33236bc7a93561a324a365b832a4
+      CONFIGURE: >-
+        --enable-cassert --enable-debug --enable-tap-tests
+        --enable-injection-points --enable-nls
+        --with-uuid=e2fs --with-libxml --with-libxslt --with-openssl
+        --with-icu --with-lz4 --with-zstd
+
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/checkout@v4
+      with:
+        ref: ${{ env.OLD_COMMIT }}
+        path: old
+    - name: install build dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y build-essential bison flex pkg-config gettext \
+            libperl-dev libipc-run-perl \
+            libicu-dev libreadline-dev zlib1g-dev uuid-dev libssl-dev \
+            libxml2-dev libxslt-dev liblz4-dev libzstd-dev lz4 zstd
+    - name: Setup ccache
+      uses: hendrikmuhs/ccache-action@v1.2.23
+      with:
+        key: ${{ runner.os }}-upgrade
+        max-size: 1G
+        save: ${{ github.ref_name == github.event.repository.default_branch }}
+    - name: Configure ccache
+      run: echo "CCACHE_SLOPPINESS=time_macros" >> "$GITHUB_ENV"
+    - name: build the old version
+      run: |
+        mv old "$RUNNER_TEMP/old"
+        cd "$RUNNER_TEMP/old"
+        ./configure CC="ccache gcc" CXX="ccache g++" --prefix="$PWD/inst" $CONFIGURE
+        make -j"$(nproc)" && make -C contrib -j"$(nproc)"
+        make install && make -C contrib install
+    - name: build this version
+      run: |
+        ./configure CC="ccache gcc" CXX="ccache g++" --prefix="$PWD/inst" $CONFIGURE
+        make -j"$(nproc)" && make -C contrib -j"$(nproc)"
+    - name: test
+      run: |
+        oldinstall="$RUNNER_TEMP/old/inst" oldsrc="$RUNNER_TEMP/old" \
+          make -C src/bin/pg_upgrade PROVE_TESTS=t/oracle/004_old_version.pl oracle-check
+    - name: show failures
+      if: failure()
+      run: src/tools/show_test_failures
+    - name: upload the logs
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: results-upgrade
+        path: src/bin/pg_upgrade/tmp_check/**/*log*
