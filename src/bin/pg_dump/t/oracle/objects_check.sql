@@ -261,6 +261,22 @@ SELECT tableoid::regclass, * FROM iv_date WHERE a BETWEEN DATE '2024-06-01' AND 
 SELECT tableoid::regclass, * FROM iv_time ORDER BY a;
 ROLLBACK;
 
+-- Linguistic sorts
+START TRANSACTION;
+SET LOCAL enable_seqscan = off;
+SET LOCAL enable_sort = off;
+EXPLAIN (COSTS OFF) SELECT id, v FROM ling ORDER BY NLSSORT(v, 'NLS_SORT=GERMAN');
+SELECT id, v FROM ling ORDER BY NLSSORT(v, 'NLS_SORT=GERMAN');
+EXPLAIN (COSTS OFF) SELECT id, c FROM ling ORDER BY NLSSORT(c, 'NLS_SORT=XSPANISH_CI');
+SELECT id, c FROM ling ORDER BY NLSSORT(c, 'NLS_SORT=XSPANISH_CI');
+EXPLAIN (COSTS OFF) SELECT id, n FROM ling ORDER BY NLSSORT(n, 'NLS_SORT=FRENCH_AI'), id;
+SELECT id, n FROM ling ORDER BY NLSSORT(n, 'NLS_SORT=FRENCH_AI'), id;
+ALTER SESSION SET NLS_SORT = GERMAN;
+EXPLAIN (COSTS OFF) SELECT id, v FROM ling ORDER BY v;
+SELECT id, v FROM ling ORDER BY v;
+ROLLBACK;
+ALTER SESSION SET NLS_SORT = BINARY;
+
 -- Global temporary tables
 SELECT c.relname, c.relkind, c.relpersistence, c.reloptions FROM pg_class c WHERE c.relname LIKE 'gt\_%' ESCAPE '\' ORDER BY c.relname COLLATE "C";
 SELECT count(*) FROM gt_keep;

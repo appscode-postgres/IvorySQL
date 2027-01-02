@@ -708,6 +708,15 @@ CREATE TABLE iv_time (a timestamp(3)) PARTITION BY RANGE (a) INTERVAL (NUMTODSIN
   (PARTITION p0 VALUES LESS THAN (TIMESTAMP '2024-01-01 00:00:00'));
 INSERT INTO iv_time VALUES (TIMESTAMP '2024-01-01 00:00:02.999');
 
+-- Indexes in the order of linguistic sorts, which queries must still use
+CREATE TABLE ling (id NUMBER, v VARCHAR2(20), c CHAR(20), n NVARCHAR2(20));
+INSERT INTO ling VALUES (1, 'Zebra', 'Zebra', 'Zebra');
+INSERT INTO ling VALUES (2, 'Ärger', 'Ärger', 'Ärger');
+INSERT INTO ling VALUES (3, 'azur', 'azur', 'azur');
+CREATE INDEX ling_v ON ling (NLSSORT(v, 'NLS_SORT=GERMAN'));
+CREATE INDEX ling_c ON ling (NLSSORT(c, 'NLS_SORT=XSPANISH_CI'));
+CREATE INDEX ling_n ON ling (NLSSORT(n, 'NLS_SORT=FRENCH_AI'), id);
+
 -- Global temporary tables; their rows are never dumped
 CREATE GLOBAL TEMPORARY TABLE gt_del (
   id number GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

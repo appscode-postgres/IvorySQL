@@ -337,7 +337,7 @@ ora_sort_key_expr(Node *arg, OraSort sort)
 													  sizeof(int32),
 													  Int32GetDatum((int32) sort),
 													  false, true)),
-								 InvalidOid, InvalidOid, COERCE_EXPLICIT_CALL);
+								 InvalidOid, collation, COERCE_EXPLICIT_CALL);
 }
 
 /*
