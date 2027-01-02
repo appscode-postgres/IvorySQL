@@ -283,6 +283,53 @@ END;
 NOTICE:  2 lines: one <NULL>
 NOTICE:  1 line: three
 NOTICE:  0 lines: 0
+-- the overload for the collection, also if the count isn't an integer
+DECLARE
+  l1 DBMS_OUTPUT.CHARARR;
+  l2 dbmsoutput_linesarray;
+  n NUMBER := 5;
+BEGIN
+  DBMS_OUTPUT.ENABLE;
+  DBMS_OUTPUT.PUT_LINE('one');
+  DBMS_OUTPUT.GET_LINES(l1, n);
+  RAISE NOTICE '% %', n, l1(1);
+  n := 5;
+  DBMS_OUTPUT.PUT_LINE('two');
+  DBMS_OUTPUT.GET_LINES(l2, n);
+  RAISE NOTICE '% %', n, l2(1);
+END;
+/
+NOTICE:  1 one
+NOTICE:  1 two
+DECLARE
+  l1 DBMS_OUTPUT.CHARARR;
+  l2 dbmsoutput_linesarray;
+  l3 text[];
+  i INTEGER := 5;
+  n NUMBER;
+BEGIN
+  DBMS_OUTPUT.PUT_LINE('three');
+  DBMS_OUTPUT.GET_LINES(l3, i);
+  RAISE NOTICE '% %', i, l3;
+  -- NULL is no line
+  DBMS_OUTPUT.GET_LINES(l1, n);
+  RAISE NOTICE '%', n;
+  n := NULL;
+  DBMS_OUTPUT.GET_LINES(l2, n);
+  RAISE NOTICE '%', n;
+END;
+/
+NOTICE:  1 {three}
+NOTICE:  0
+NOTICE:  0
+CALL DBMS_OUTPUT.PUT_LINE('four');
+-- a parameter without a type
+CALL DBMS_OUTPUT.GET_LINES($1::dbmsoutput_linesarray, $2) \bind '{}' 5 \g
+ lines  | numlines 
+--------+----------
+ {four} |        1
+(1 row)
+
 CREATE TYPE dbmsoutput_linesarray AS TABLE OF number;
 SELECT dbmsoutput_linesarray(1.5) AS own, sys.dbmsoutput_linesarray('x') AS in_sys FROM dual;
   own  | in_sys 
