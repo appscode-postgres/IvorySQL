@@ -464,6 +464,13 @@ BEGIN
   nest_s(10); COMMIT; nest_s(20); again_s(30); COMMIT; ROLLBACK; fin('commit'); DELETE FROM t; COMMIT;
 END;
 /
+-- an error leaves a cursor loop that has rolled back to a savepoint of the client
+CREATE PROCEDURE leave_loop IS BEGIN FOR r IN (SELECT g FROM generate_series(1, 30) g) LOOP ROLLBACK TO b; RAISE no_data_found; END LOOP; END;
+/
+BEGIN; SAVEPOINT b; CALL leave_loop(); ROLLBACK TO b; INSERT INTO t VALUES (1); COMMIT; SELECT a FROM t;
+SET ivorysql.statement_rollback = on;
+BEGIN; SAVEPOINT b; CALL leave_loop(); INSERT INTO t VALUES (2); COMMIT; SELECT a FROM t;
+RESET ivorysql.statement_rollback;
 SET client_min_messages = warning;
 DROP SCHEMA svo CASCADE;
 DROP ROLE regress_svo1, regress_svo2, regress_svo_cli, regress_svo_r;

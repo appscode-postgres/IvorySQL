@@ -1473,6 +1473,14 @@
   boot_val => 'false',
 },
 
+{ name => 'ivorysql.commit_in_transaction', type => 'bool', context => 'PGC_USERSET', group => 'COMPAT_ORACLE_OPTIONS',
+  short_desc => 'Lets COMMIT and ROLLBACK in a PL/iSQL routine end the transaction block of the client.',
+  long_desc => 'A new transaction block begins at once.  This only applies to Oracle mode.',
+  flags => 'GUC_NOT_IN_SAMPLE',
+  variable => 'ora_commit_in_transaction',
+  boot_val => 'true',
+},
+
 { name => 'ivorysql.compatible_mode', type => 'enum', context => 'PGC_USERSET', group => 'CLIENT_CONN_STATEMENT',
   short_desc => 'Set default sql parser compatibility mode',
   flags => 'GUC_REPORT | GUC_NOT_IN_SAMPLE | GUC_DISALLOW_IN_FILE | GUC_DISALLOW_IN_DB_ROLE_SETTING',

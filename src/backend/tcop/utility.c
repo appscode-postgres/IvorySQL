@@ -74,6 +74,7 @@
 #include "tcop/utility.h"
 #include "utils/acl.h"
 #include "utils/guc.h"
+#include "utils/ora_compatible.h"
 #include "utils/lsyscache.h"
 
 /* Hook for plugins to get control in ProcessUtility() */
@@ -588,7 +589,16 @@ standard_ProcessUtility(PlannedStmt *pstmt,
 	 * IsTransactionBlock() doesn't know.
 	 */
 	if (context == PROCESS_UTILITY_TOPLEVEL)
+	{
 		isAtomicContext = IsTransactionBlock();
+		if (IsA(pstmt->utilityStmt, CallStmt) || IsA(pstmt->utilityStmt, DoStmt))
+		{
+			SetClientLevel();
+			if (compatible_db == ORA_PARSER && ora_commit_in_transaction &&
+				GetClientBlock() != CLIENT_BLOCK_NONE)
+				isAtomicContext = false;
+		}
+	}
 	else
 		isAtomicContext = (context != PROCESS_UTILITY_QUERY_NONATOMIC);
 

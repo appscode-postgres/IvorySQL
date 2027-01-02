@@ -806,7 +806,7 @@ stop_portal(Portal portal)
 static void
 keep_portal(Portal portal)
 {
-	if (portal_locks_rows(portal) && portal->plCursor)
+	if (portal_locks_rows(portal) && (portal->plCursor || portal->keepAtXactEnd))
 		stop_portal(portal);
 	else if (portal->holdStore == NULL && !portal->outOfSequence)
 		HoldPortal(portal);
@@ -1085,12 +1085,18 @@ AtCleanup_Portals(void)
  * If an error happened while a portal was being set up and the transaction
  * is already aborted, whoever was setting up the portal is gone, so mark it
  * as droppable.
+ *
+ * No cursor loop goes on, either.  Abort of a subtransaction doesn't drop the
+ * cursors of those that were held by ROLLBACK TO a savepoint of the client, and
+ * COMMIT would complain about them.
  */
 void
 PortalErrorCleanup(void)
 {
 	HASH_SEQ_STATUS status;
 	PortalHashEnt *hentry;
+
+	DropAbandonedLoops(0);
 
 	hash_seq_init(&status, PortalHashTable);
 
@@ -1498,6 +1504,57 @@ HoldPinnedPortals(void)
 		 */
 		hash_seq_term(&status);
 		hash_seq_init(&status, PortalHashTable);
+	}
+}
+
+/*
+ * A routine that the client has called is going to end the client's transaction.
+ * As in Oracle, the client can go on fetching from its queries, if they don't
+ * lock the rows.
+ */
+void
+KeepClientPortals(void)
+{
+	HASH_SEQ_STATUS status;
+	PortalHashEnt *hentry;
+
+	hash_seq_init(&status, PortalHashTable);
+
+	while ((hentry = (PortalHashEnt *) hash_seq_search(&status)) != NULL)
+	{
+		Portal		portal = hentry->portal;
+
+		if (!portal->plCursor && !portal->portalPinned &&
+			(portal->cursorOptions & CURSOR_OPT_HOLD) == 0 &&
+			portal->strategy == PORTAL_ONE_SELECT &&
+			portal->status == PORTAL_READY)
+			portal->keepAtXactEnd = true;
+	}
+}
+
+/*
+ * The command that runs in a portal has ended the transaction, and has begun a
+ * subtransaction for itself in the next one.  An error will end that.
+ */
+void
+MoveActivePortals(void)
+{
+	HASH_SEQ_STATUS status;
+	PortalHashEnt *hentry;
+
+	hash_seq_init(&status, PortalHashTable);
+
+	while ((hentry = (PortalHashEnt *) hash_seq_search(&status)) != NULL)
+	{
+		Portal		portal = hentry->portal;
+
+		if (portal->status == PORTAL_ACTIVE &&
+			portal->createSubid == TopSubTransactionId)
+		{
+			portal->createSubid = GetCurrentSubTransactionId();
+			portal->activeSubid = portal->createSubid;
+			portal->createLevel = GetCurrentTransactionNestLevel();
+		}
 	}
 }
 

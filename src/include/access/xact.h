@@ -450,6 +450,23 @@ typedef struct xl_xact_parsed_abort
 /* GUC: does an error undo only the statement that failed? */
 extern PGDLLIMPORT bool ora_statement_rollback;
 
+/* The transaction block that the command of the client runs in */
+typedef enum ClientBlock
+{
+	CLIENT_BLOCK_NONE,
+	CLIENT_BLOCK_IMPLICIT,
+	CLIENT_BLOCK_EXPLICIT,
+} ClientBlock;
+
+extern PGDLLIMPORT bool ora_commit_in_transaction;
+
+extern void SetClientLevel(void);
+extern int	GetClientLevel(void);
+extern SubTransactionId GetClientSubTransactionId(void);
+extern ClientBlock GetClientBlock(void);
+extern void EndClientBlock(ClientBlock block, bool commit);
+extern void RestartClientBlock(ClientBlock block);
+
 /* ----------------
  *		extern definitions
  * ----------------

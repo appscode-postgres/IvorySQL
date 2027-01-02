@@ -3077,6 +3077,16 @@ IsThereFunctionInNamespace(const char *proname, int pronargs,
 }
 
 /*
+ * The client is in a transaction block.  Only PL/iSQL can end it in a routine;
+ * the others raise PostgreSQL's error.
+ */
+static bool
+is_atomic_language(Oid language)
+{
+	return language != LANG_PLISQL_OID && GetClientBlock() != CLIENT_BLOCK_NONE;
+}
+
+/*
  * A statement of the client can leave savepoints of PL/iSQL, which begin after
  * the given nesting level.  They were set by routines that could have been
  * running as another user.
@@ -3113,7 +3123,6 @@ ExecuteDoStmt(ParseState *pstate, DoStmt *stmt, bool atomic, bool toplevel,
 	HeapTuple	languageTuple;
 	Form_pg_language languageStruct;
 	Datum		result;
-	int			nestlevel;
 	OraParamScope *save_oraparam_scope = CurrentOraParamScope;
 
 	/* Process options we got from gram.y */
@@ -3172,7 +3181,8 @@ ExecuteDoStmt(ParseState *pstate, DoStmt *stmt, bool atomic, bool toplevel,
 	languageStruct = (Form_pg_language) GETSTRUCT(languageTuple);
 	codeblock->langOid = languageStruct->oid;
 	codeblock->langIsTrusted = languageStruct->lanpltrusted;
-	codeblock->atomic = atomic;
+	codeblock->atomic = atomic ||
+		(toplevel && is_atomic_language(codeblock->langOid));
 	codeblock->toplevel = toplevel;
 	codeblock->do_from_call = stmt->do_from_call;
 
@@ -3207,7 +3217,6 @@ ExecuteDoStmt(ParseState *pstate, DoStmt *stmt, bool atomic, bool toplevel,
 
 	codeblock->params = params;
 
-	nestlevel = GetCurrentTransactionNestLevel();
 	PG_TRY();
 	{
 		/* execute the inline handler */
@@ -3221,7 +3230,7 @@ ExecuteDoStmt(ParseState *pstate, DoStmt *stmt, bool atomic, bool toplevel,
 	PG_END_TRY();
 
 	if (toplevel)
-		AcceptSavepoints(nestlevel);
+		AcceptSavepoints(GetClientLevel());
 
 	/* Anonymous block has OUT parameters, its return value will be not NULL */
 	if (result != 0 && dest != NULL && stmt->paramsmode != NIL)
@@ -3302,7 +3311,6 @@ ExecuteCallStmt(CallStmt *stmt, ParamListInfo params, bool atomic, bool toplevel
 	AclResult	aclresult;
 	FmgrInfo	flinfo;
 	CallContext *callcontext;
-	int			nestlevel;
 	EState	   *estate;
 	ExprContext *econtext;
 	HeapTuple	tp;
@@ -3357,7 +3365,8 @@ ExecuteCallStmt(CallStmt *stmt, ParamListInfo params, bool atomic, bool toplevel
 	 * the proconfig setting off the stack.  That restriction could be lifted
 	 * by redesigning the GUC nesting mechanism a bit.
 	 */
-	if (!heap_attisnull(tp, Anum_pg_proc_proconfig, NULL))
+	if (!heap_attisnull(tp, Anum_pg_proc_proconfig, NULL) ||
+		(toplevel && is_atomic_language(((Form_pg_proc) GETSTRUCT(tp))->prolang)))
 		callcontext->atomic = true;
 
 	/*
@@ -3451,11 +3460,10 @@ SKIP_PG_PROC_CHECK:
 
 	/* Here we actually call the procedure */
 	pgstat_init_function_usage(fcinfo, &fcusage);
-	nestlevel = GetCurrentTransactionNestLevel();
 	retval = FunctionCallInvoke(fcinfo);
 	pgstat_end_function_usage(&fcusage, true);
 	if (toplevel)
-		AcceptSavepoints(nestlevel);
+		AcceptSavepoints(GetClientLevel());
 
 	/* Handle the procedure's outputs */
 	if (fexpr->funcresulttype == VOIDOID)

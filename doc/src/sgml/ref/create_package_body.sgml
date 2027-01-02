@@ -312,6 +312,9 @@ END;
    are called there, but not in triggers, in functions, and in blocks that
    <literal>EXECUTE IMMEDIATE</literal> runs, except if these have
    <literal>PRAGMA AUTONOMOUS_TRANSACTION</literal>.  They end all savepoints.
+   They also end the transaction of a client that has begun one before it calls
+   the procedure or block; see <xref
+   linkend="ivorysql-ora-commit-in-transaction"/>.
   </para>
 
   <para>
