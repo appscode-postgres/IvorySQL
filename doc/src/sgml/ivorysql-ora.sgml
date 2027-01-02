@@ -1111,6 +1111,15 @@ SELECT * FROM emp WHERE name = 'm&#252;ller' OR name LIKE 'mei%';
    </listitem>
    <listitem>
     <para>
+     Blanks at the end of a <type>CHAR</type> don't count in comparisons, also with
+     a literal, a <type>VARCHAR2</type> or a list with <literal>IN</literal>.  For
+     <literal>LIKE</literal>, <function>INSTR</function>,
+     <function>REPLACE</function>, <function>TRIM</function> and
+     <function>TRANSLATE</function> they are characters of the string.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
      Strings of any length are compared as a whole, so the error ORA-12742 doesn't
      occur.
     </para>

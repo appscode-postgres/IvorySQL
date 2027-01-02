@@ -151,6 +151,7 @@ tests += {
       'nls_sort',
       'nls_sort_char',
       'nls_comp',
+      'nls_comp_char',
       'nls_comp_groups',
       'nls_regexp',
       'nls_sort_languages',
