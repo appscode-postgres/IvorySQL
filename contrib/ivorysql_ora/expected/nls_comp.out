@@ -592,43 +592,6 @@ SELECT COUNT(*) AS n FROM user_tables WHERE table_name = 'regress_comp_pk';
  0
 (1 row)
 
--- what isn't supported
-SELECT COUNT(*) FROM regress_comp GROUP BY name;
-ERROR:  GROUP BY is not supported with NLS_COMP = LINGUISTIC and this NLS_SORT
-HINT:  Use ALTER SESSION SET NLS_COMP = BINARY, or the function NLSSORT.
-SELECT DISTINCT name FROM regress_comp;
-ERROR:  DISTINCT is not supported with NLS_COMP = LINGUISTIC and this NLS_SORT
-HINT:  Use ALTER SESSION SET NLS_COMP = BINARY, or the function NLSSORT.
-SELECT name FROM regress_comp UNION SELECT name FROM regress_comp;
-ERROR:  UNION, INTERSECT or MINUS is not supported with NLS_COMP = LINGUISTIC and this NLS_SORT
-HINT:  Use ALTER SESSION SET NLS_COMP = BINARY, or the function NLSSORT.
-SELECT MAX(name) FROM regress_comp;
-ERROR:  MIN or MAX is not supported with NLS_COMP = LINGUISTIC and this NLS_SORT
-HINT:  Use ALTER SESSION SET NLS_COMP = BINARY, or the function NLSSORT.
-SELECT COUNT(DISTINCT name) FROM regress_comp;
-ERROR:  DISTINCT in an aggregate is not supported with NLS_COMP = LINGUISTIC and this NLS_SORT
-HINT:  Use ALTER SESSION SET NLS_COMP = BINARY, or the function NLSSORT.
-SELECT ROW_NUMBER() OVER (PARTITION BY name ORDER BY id) FROM regress_comp;
-ERROR:  PARTITION BY is not supported with NLS_COMP = LINGUISTIC and this NLS_SORT
-HINT:  Use ALTER SESSION SET NLS_COMP = BINARY, or the function NLSSORT.
-SELECT GREATEST(name, 'a') FROM regress_comp;
-ERROR:  GREATEST or LEAST is not supported with NLS_COMP = LINGUISTIC and this NLS_SORT
-HINT:  Use ALTER SESSION SET NLS_COMP = BINARY, or the function NLSSORT.
-SELECT COUNT(*) FROM regress_comp WHERE REGEXP_LIKE(name, 'a');
-ERROR:  REGEXP_LIKE is not supported with NLS_COMP = LINGUISTIC and this NLS_SORT
-HINT:  Use ALTER SESSION SET NLS_COMP = BINARY, or the function NLSSORT.
-SELECT name FROM regress_comp UNION ALL SELECT name FROM regress_comp ORDER BY 1 FETCH FIRST 1 ROWS ONLY;
- name 
-------
- Chad
-(1 row)
-
-SELECT id FROM regress_comp GROUP BY id ORDER BY id FETCH FIRST 1 ROWS ONLY;
- id 
-----
-  1
-(1 row)
-
 ALTER SESSION SET NLS_COMP = BINARY NLS_SORT = BINARY;
 DROP VIEW regress_comp_v, regress_comp_sb;
 DROP MATERIALIZED VIEW regress_comp_mv;

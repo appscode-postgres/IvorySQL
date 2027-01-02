@@ -61,8 +61,8 @@
 #include "utils/jsonb.h"
 #include "utils/jsonpath.h"
 #include "utils/lsyscache.h"
-#include "utils/ora_nls.h"
 #include "utils/memutils.h"
+#include "utils/ora_nls.h"
 #include "utils/rel.h"
 #include "utils/ora_compatible.h"
 #include "utils/syscache.h"
@@ -7146,11 +7146,29 @@ grouping_conflict_walker(Node *node, grouping_walker_ctx *ctx)
 		 * the grouping considers equal.  A bare boolean qual is safe too:
 		 * boolean is not collatable, so it takes the deterministic path here.
 		 */
-		if (OidIsValid(ctx->get_eqop(var, ctx->cb_context)) &&
+		Oid			eqop = ctx->get_eqop(var, ctx->cb_context);
+
+		if (OidIsValid(eqop) &&
 			OidIsValid(var->varcollid) &&
 			!get_collation_isdeterministic(var->varcollid))
 			return true;
-		return false;
+		/* nor is it for strings with the same key for NLS_SORT */
+		return ora_is_key_equality(eqop);
+	}
+	else if (IsA(node, FuncExpr) &&
+			 ora_is_sort_key_function(((FuncExpr *) node)->funcid))
+	{
+		/* These keys are the same if the strings are equal by NLS_SORT */
+		Node	   *arg = linitial(((FuncExpr *) node)->args);
+		Node	   *sort = lsecond(((FuncExpr *) node)->args);
+
+		while (IsA(arg, RelabelType))
+			arg = (Node *) ((RelabelType *) arg)->arg;
+		if (IsA(arg, Var) && IsA(sort, Const) &&
+			DatumGetInt32(((Const *) sort)->constvalue) == ora_session_sort() &&
+			ora_is_key_equality(ctx->get_eqop((Var *) arg, ctx->cb_context)))
+			return false;
+		/* fall through */
 	}
 	else if (IsA(node, OpExpr))
 	{

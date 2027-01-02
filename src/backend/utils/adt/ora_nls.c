@@ -1721,14 +1721,14 @@ type_kind(Oid type)
 static Node *apply_mutator(Node *node, void *context);
 
 /*
- * Change a query where strings are compared by NLS_SORT.
+ * Change a query where NLS_SORT decides which strings are equal.
  *
  * The views of the system keep their own meaning.  So do policies for the rows
  * of a table and views with security_barrier: the session of a user must not
  * decide which rows these let through.
  */
 static Query *
-apply_linguistic(Query *query, OraCompareContext *context)
+apply_to_query(Query *query, OraCompareContext *context)
 {
 	OraCompareContext inner = *context;
 	OraCompareContext binary;
@@ -1738,6 +1738,7 @@ apply_linguistic(Query *query, OraCompareContext *context)
 	inner.queries = lcons(query, context->queries);
 	binary = inner;
 	binary.linguistic = false;
+	binary.fixed = true;
 
 	result = query_tree_mutator(query, apply_mutator, &inner, QTW_IGNORE_RANGE_TABLE);
 	foreach_node(RangeTblEntry, rte, query->rtable)
@@ -1757,7 +1758,8 @@ apply_linguistic(Query *query, OraCompareContext *context)
 		rtable = lappend(rtable, newrte);
 	}
 	result->rtable = rtable;
-	ora_compare_query(result, &inner);
+	if (context->linguistic)
+		ora_group_query(result, context->sort);
 	return result;
 }
 
@@ -1773,24 +1775,25 @@ apply_mutator(Node *node, void *context)
 	{
 		Query	   *query;
 
-		if (compare->linguistic)
-			query = apply_linguistic((Query *) node, compare);
+		if ((session_changes & NLS_ORDER) != 0 && !compare->fixed)
+			query = apply_to_query((Query *) node, compare);
 		else
 			query = query_tree_mutator((Query *) node, apply_mutator, context, 0);
 
 		if ((session_changes & NLS_ORDER) != 0)
-			query = ora_sort_query(query, session_sort);
+			query = ora_sort_query(query, session_sort, compare->fixed);
 		return (Node *) query;
 	}
 
-	if (IsA(node, WithCheckOption) && compare->linguistic &&
+	if (IsA(node, WithCheckOption) && !compare->fixed &&
 		((WithCheckOption *) node)->kind != WCO_VIEW_CHECK &&
 		((WithCheckOption *) node)->kind != WCO_VIEW_CONFLICT_CHECK)
 	{
-		/* A policy for rows, see apply_linguistic() */
+		/* A policy for rows, see apply_to_query() */
 		OraCompareContext binary = *compare;
 
 		binary.linguistic = false;
+		binary.fixed = true;
 		return expression_tree_mutator(node, apply_mutator, &binary);
 	}
 
@@ -1799,15 +1802,16 @@ apply_mutator(Node *node, void *context)
 		node = expression_tree_mutator(node, apply_mutator, context);
 		if (compare->linguistic)
 			node = ora_compare_expr(node, compare);
-		ora_sort_aggref((Aggref *) node, session_sort);
+		ora_sort_aggref(castNode(Aggref, IsA(node, RelabelType) ?
+								 ((RelabelType *) node)->arg : (Expr *) node), session_sort);
 		return node;
 	}
 
 	if (IsA(node, WindowFunc) && (session_changes & NLS_ORDER) != 0)
 	{
 		node = expression_tree_mutator(node, apply_mutator, context);
-		ora_sort_windowfunc((WindowFunc *) node, session_sort);
-		return node;
+		ora_sort_windowfunc((WindowFunc *) node, session_sort, compare->fixed);
+		return compare->linguistic ? ora_compare_expr(node, compare) : node;
 	}
 
 	if (IsA(node, OnConflictExpr))
@@ -1895,8 +1899,8 @@ apply_mutator(Node *node, void *context)
  * of the session.  This must not be used for expressions that belong to a table,
  * such as those of an index.
  *
- * If "binary" is true, this is a query of the server itself, and doesn't compare
- * strings by NLS_SORT whatever NLS_COMP is.
+ * If "binary" is true, this is a query of the server itself, where NLS_SORT
+ * doesn't decide which strings are equal, whatever NLS_COMP is.
  */
 Node *
 ora_nls_apply(Node *node, bool binary)
@@ -1906,8 +1910,8 @@ ora_nls_apply(Node *node, bool binary)
 	if (!ora_nls_in_use())
 		return node;
 	context.sort = session_sort;
-	context.linguistic = !binary && (session_changes & NLS_COMPARE) != 0 &&
-		!am_walsender && !IsLogicalWorker();
+	context.fixed = binary || am_walsender || IsLogicalWorker();
+	context.linguistic = !context.fixed && (session_changes & NLS_COMPARE) != 0;
 	return apply_mutator(node, &context);
 }
 

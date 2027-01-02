@@ -32,6 +32,7 @@
 #include "common/unicode_case.h"
 #include "common/unicode_category.h"
 #include "common/unicode_norm.h"
+#include "common/hashfn.h"
 #include "fmgr.h"
 #include "lib/stringinfo.h"
 #include "mb/pg_wchar.h"
@@ -39,6 +40,7 @@
 #include "nodes/nodeFuncs.h"
 #include "nodes/supportnodes.h"
 #include "port/pg_bswap.h"
+#include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/formatting.h"
 #include "utils/lsyscache.h"
@@ -54,6 +56,11 @@ PG_FUNCTION_INFO_V1(ora_sort_eq);
 PG_FUNCTION_INFO_V1(ora_sort_ge);
 PG_FUNCTION_INFO_V1(ora_sort_gt);
 PG_FUNCTION_INFO_V1(ora_sort_cmp);
+PG_FUNCTION_INFO_V1(ora_sort_hash);
+PG_FUNCTION_INFO_V1(ora_sort_hash_extended);
+PG_FUNCTION_INFO_V1(ora_sort_smaller);
+PG_FUNCTION_INFO_V1(ora_sort_larger);
+PG_FUNCTION_INFO_V1(ora_sort_greatest);
 PG_FUNCTION_INFO_V1(ora_sort_sortsupport);
 PG_FUNCTION_INFO_V1(ora_sort_char_sortsupport);
 PG_FUNCTION_INFO_V1(ora_nlssort);
@@ -495,7 +502,7 @@ datum_sort_key(Datum value, OraSort sort, bool is_char)
 			pfree(str);
 		str = stripped;
 	}
-	key = make_sort_key(str, sort, false);
+	key = make_sort_key(str, sort, true);
 	if ((Pointer) str != DatumGetPointer(value))
 		pfree(str);
 	return key;
@@ -555,6 +562,100 @@ Datum
 ora_sort_cmp(PG_FUNCTION_ARGS)
 {
 	PG_RETURN_INT32(COMPARE_ARGS());
+}
+
+Datum
+ora_sort_hash(PG_FUNCTION_ARGS)
+{
+	bytea	   *key = datum_sort_key(PG_GETARG_DATUM(0), collation_sort(PG_GET_COLLATION()),
+									 compares_char(fcinfo));
+
+	return hash_any((unsigned char *) VARDATA(key), VARSIZE(key) - VARHDRSZ);
+}
+
+Datum
+ora_sort_hash_extended(PG_FUNCTION_ARGS)
+{
+	bytea	   *key = datum_sort_key(PG_GETARG_DATUM(0), collation_sort(PG_GET_COLLATION()),
+									 compares_char(fcinfo));
+
+	return hash_any_extended((unsigned char *) VARDATA(key), VARSIZE(key) - VARHDRSZ,
+							 PG_GETARG_INT64(1));
+}
+
+/*
+ * Compare strings by their keys, and equal ones by their bytes, so that the result
+ * of MIN and the like doesn't depend on the order of the rows.
+ */
+static int
+compare_strings(text *a, text *b, OraSort sort, bool is_char)
+{
+	int			result = compare_by_key(PointerGetDatum(a), PointerGetDatum(b), sort, is_char);
+	int			len_a = VARSIZE_ANY_EXHDR(a);
+	int			len_b = VARSIZE_ANY_EXHDR(b);
+
+	if (result == 0)
+		result = memcmp(VARDATA_ANY(a), VARDATA_ANY(b), Min(len_a, len_b));
+	return result != 0 ? result : (len_a > len_b) - (len_a < len_b);
+}
+
+/* The smaller and the larger string, for MIN and MAX with NLS_COMP = LINGUISTIC */
+Datum
+ora_sort_smaller(PG_FUNCTION_ARGS)
+{
+	text	   *a = PG_GETARG_TEXT_PP(0);
+	text	   *b = PG_GETARG_TEXT_PP(1);
+
+	PG_RETURN_TEXT_P(compare_strings(a, b, collation_sort(PG_GET_COLLATION()),
+									 compares_char(fcinfo)) <= 0 ? a : b);
+}
+
+Datum
+ora_sort_larger(PG_FUNCTION_ARGS)
+{
+	text	   *a = PG_GETARG_TEXT_PP(0);
+	text	   *b = PG_GETARG_TEXT_PP(1);
+
+	PG_RETURN_TEXT_P(compare_strings(a, b, collation_sort(PG_GET_COLLATION()),
+									 compares_char(fcinfo)) >= 0 ? a : b);
+}
+
+/*
+ * _ora_greatest(strings, largest, skip_nulls, is_char): GREATEST or LEAST.  In
+ * Oracle these are NULL if one of the strings is.
+ */
+Datum
+ora_sort_greatest(PG_FUNCTION_ARGS)
+{
+	OraSort		sort = collation_sort(PG_GET_COLLATION());
+	bool		largest = PG_GETARG_BOOL(1);
+	bool		skip_nulls = PG_GETARG_BOOL(2);
+	bool		is_char = PG_GETARG_BOOL(3);
+	Datum	   *strings;
+	bool	   *nulls;
+	int			n;
+	text	   *result = NULL;
+
+	deconstruct_array_builtin(PG_GETARG_ARRAYTYPE_P(0), TEXTOID, &strings, &nulls, &n);
+	for (int i = 0; i < n; i++)
+	{
+		text	   *str;
+		int			compared;
+
+		if (nulls[i])
+		{
+			if (skip_nulls)
+				continue;
+			PG_RETURN_NULL();
+		}
+		str = DatumGetTextPP(strings[i]);
+		compared = result != NULL ? compare_strings(str, result, sort, is_char) : 0;
+		if (result == NULL || (largest ? compared > 0 : compared < 0))
+			result = str;
+	}
+	if (result == NULL)
+		PG_RETURN_NULL();
+	PG_RETURN_TEXT_P(result);
 }
 
 /* Sorting first compares the first bytes of the keys, computed once per string */
