@@ -104,6 +104,18 @@ SELECT * FROM counted ORDER BY a;
 
 DROP TABLE t_stored, t_like, t_like2, p_det, counted;
 
+-- A package function is called with NULL, too, and its result can be a value.
+SELECT s.a, d.x FROM s LEFT JOIN (SELECT a, pe.det(a) + 1 AS x FROM t WHERE a = 1) d
+  ON d.a = s.a ORDER BY 1;
+CREATE FUNCTION strict_det(n number) RETURNS number LANGUAGE sql STRICT AS $$SELECT pe.det(n)$$;
+/
+SELECT a, strict_det(a), pe.det(a) FROM s ORDER BY a;
+SELECT x.v, y.v FROM (SELECT pe.det(a) v FROM t WHERE a < 3) x
+  FULL JOIN (SELECT pe.det(a) v FROM t WHERE a BETWEEN 2 AND 3) y ON x.v = y.v
+  WHERE COALESCE(x.v, y.v) > 0 ORDER BY 1, 2;
+
+DROP FUNCTION strict_det(number);
+
 DROP TABLE t, s;
 DROP TYPE pe_obj;
 DROP PACKAGE pe;
