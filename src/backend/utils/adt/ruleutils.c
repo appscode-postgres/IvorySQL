@@ -394,6 +394,7 @@ static char *pg_get_constraintdef_worker(Oid constraintId, bool fullCommand,
 										 int prettyFlags, bool missing_ok);
 static text *pg_get_expr_worker(text *expr, Oid relid, int prettyFlags);
 static int	print_function_arguments(StringInfo buf, HeapTuple proctup,
+									 const char *separator,
 									 bool print_table_args, bool print_defaults);
 static void print_function_rettype(StringInfo buf, HeapTuple proctup);
 static void print_function_trftypes(StringInfo buf, HeapTuple proctup);
@@ -3268,7 +3269,7 @@ pg_get_functiondef_internal(PG_FUNCTION_ARGS)
 	appendStringInfo(&buf, "CREATE OR REPLACE %s %s(",
 					 isfunction ? "FUNCTION" : "PROCEDURE",
 					 quote_qualified_identifier(nsp, name));
-	(void) print_function_arguments(&buf, proctup, false, true);
+	(void) print_function_arguments(&buf, proctup, ", ", false, true);
 	appendStringInfoString(&buf, ")\n");
 	if (isfunction)
 	{
@@ -3477,6 +3478,21 @@ pg_get_functiondef_internal(PG_FUNCTION_ARGS)
 }
 
 /*
+ * End a line of the header of a function if there is one left for that, and return
+ * their number: 1 or 0.  The next part begins with a space.
+ */
+static int
+end_header_line(StringInfo buf, int *nlines)
+{
+	/* The body needs the last one */
+	if (*nlines <= 1)
+		return 0;
+	appendStringInfoChar(buf, '\n');
+	(*nlines)--;
+	return 1;
+}
+
+/*
  * ivy_get_plisql_functiondef
  *		Returns the complete "CREATE OR REPLACE FUNCTION ..." statement for
  *		the specified PL/iSQL function.
@@ -3502,6 +3518,11 @@ ivy_get_plisql_functiondef(PG_FUNCTION_ARGS)
 	float4		procost;
 	int			oldlen;
 	bool		pipelined = false;
+	int			nlines;
+	int			nargs;
+	Oid		   *argtypes;
+	char	  **argnames;
+	char	   *argmodes;
 
 	initStringInfo(&buf);
 
@@ -3529,6 +3550,17 @@ ivy_get_plisql_functiondef(PG_FUNCTION_ARGS)
 
 	isfunction = (proc->prokind != PROKIND_PROCEDURE);
 
+	tmp = SysCacheGetAttr(PROCOID, proctup, Anum_pg_proc_prosrc, &isnull);
+	if (isnull)
+		elog(ERROR, "null prosrc");
+	prosrc = TextDatumGetCString(tmp);
+
+	/*
+	 * The lines of the body must have the numbers that error messages use.  The
+	 * empty lines at its beginning are those of the header, see unit_source().
+	 */
+	nlines = strspn(prosrc, "\n");
+
 	/*
 	 * We always qualify the function name, to ensure the right function gets
 	 * replaced.
@@ -3537,8 +3569,20 @@ ivy_get_plisql_functiondef(PG_FUNCTION_ARGS)
 	appendStringInfo(&buf, "CREATE OR REPLACE %s %s(",
 					 isfunction ? "FUNCTION" : "PROCEDURE",
 					 quote_qualified_identifier(nsp, name));
-	(void) print_function_arguments(&buf, proctup, false, true);
-	appendStringInfoString(&buf, ")\n");
+
+	/* Several arguments are easier to read if each has a line, if that fits */
+	nargs = get_func_arg_info(proctup, &argtypes, &argnames, &argmodes);
+	if (nargs > 1 && nlines > nargs)
+	{
+		appendStringInfoString(&buf, "\n  ");
+		(void) print_function_arguments(&buf, proctup, ",\n  ", false, true);
+		prosrc += nargs;
+		nlines -= nargs;
+	}
+	else
+		(void) print_function_arguments(&buf, proctup, ", ", false, true);
+	appendStringInfoChar(&buf, ')');
+	prosrc += end_header_line(&buf, &nlines);
 
 /* Oracle uses the RETURN keyword in function return syntax */
 	if (isfunction)
@@ -3552,7 +3596,7 @@ ivy_get_plisql_functiondef(PG_FUNCTION_ARGS)
 		appendStringInfo(&buf, " RETURN %s",
 						 pipelined ? result.data + strlen("SETOF ") :
 						 result.data);
-		appendStringInfoChar(&buf, '\n');
+		prosrc += end_header_line(&buf, &nlines);
 	}
 
 	/*
@@ -3580,7 +3624,7 @@ ivy_get_plisql_functiondef(PG_FUNCTION_ARGS)
 	if (pipelined)
 		appendStringInfoString(&buf, " PIPELINED");
 
-	appendStringInfoChar(&buf, '\n');
+	prosrc += end_header_line(&buf, &nlines);
 	print_function_trftypes(&buf, proctup);
 
 	/*
@@ -3653,7 +3697,7 @@ ivy_get_plisql_functiondef(PG_FUNCTION_ARGS)
 	}
 
 	if (oldlen != buf.len)
-		appendStringInfoChar(&buf, '\n');
+		prosrc += end_header_line(&buf, &nlines);
 
 	/* Emit any proconfig options, one per line */
 	tmp = SysCacheGetAttr(PROCOID, proctup, Anum_pg_proc_proconfig, &isnull);
@@ -3727,20 +3771,18 @@ ivy_get_plisql_functiondef(PG_FUNCTION_ARGS)
 				}
 				else
 					simple_quote_literal(&buf, pos);
-				appendStringInfoChar(&buf, '\n');
+				prosrc += end_header_line(&buf, &nlines);
 			}
 		}
 	}
 
 	/* And finally the function definition ... */
 	/* AS => IS */
-	appendStringInfoString(&buf, "IS ");
-	appendStringInfoChar(&buf, '\n');
-
-	tmp = SysCacheGetAttr(PROCOID, proctup, Anum_pg_proc_prosrc, &isnull);
-	if (isnull)
-		elog(ERROR, "null prosrc");
-	prosrc = TextDatumGetCString(tmp);
+	if (buf.data[buf.len - 1] != '\n')
+		appendStringInfoChar(&buf, ' ');
+	appendStringInfoString(&buf, "IS");
+	if (*prosrc != '\n')
+		appendStringInfoChar(&buf, ' ');
 
 	/*
 	 * Plisql body no need dollar quoting, append directly.
@@ -3873,7 +3915,7 @@ pg_get_function_arguments(PG_FUNCTION_ARGS)
 
 	initStringInfo(&buf);
 
-	(void) print_function_arguments(&buf, proctup, false, true);
+	(void) print_function_arguments(&buf, proctup, ", ", false, true);
 
 	ReleaseSysCache(proctup);
 
@@ -3899,7 +3941,7 @@ pg_get_function_identity_arguments(PG_FUNCTION_ARGS)
 
 	initStringInfo(&buf);
 
-	(void) print_function_arguments(&buf, proctup, false, false);
+	(void) print_function_arguments(&buf, proctup, ", ", false, false);
 
 	ReleaseSysCache(proctup);
 
@@ -3957,7 +3999,7 @@ print_function_rettype(StringInfo buf, HeapTuple proctup)
 	{
 		/* It might be a table function; try to print the arguments */
 		appendStringInfoString(&rbuf, "TABLE(");
-		ntabargs = print_function_arguments(&rbuf, proctup, true, false);
+		ntabargs = print_function_arguments(&rbuf, proctup, ", ", true, false);
 		if (ntabargs > 0)
 			appendStringInfoChar(&rbuf, ')');
 		else
@@ -4028,7 +4070,7 @@ count_default_args(int numargs, const char *argmodes)
  * Function return value is the number of arguments printed.
  */
 static int
-print_function_arguments(StringInfo buf, HeapTuple proctup,
+print_function_arguments(StringInfo buf, HeapTuple proctup, const char *separator,
 						 bool print_table_args, bool print_defaults)
 {
 	Form_pg_proc proc = (Form_pg_proc) GETSTRUCT(proctup);
@@ -4162,7 +4204,7 @@ print_function_arguments(StringInfo buf, HeapTuple proctup,
 			appendStringInfoString(buf, "ORDER BY ");
 		}
 		else if (argsprinted)
-			appendStringInfoString(buf, ", ");
+			appendStringInfoString(buf, separator);
 
 		appendStringInfoString(buf, modename);
 		if (argname && argname[0])

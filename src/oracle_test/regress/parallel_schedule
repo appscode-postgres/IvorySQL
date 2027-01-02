@@ -439,3 +439,8 @@ test: ora_error_names
 # Aggregate functions of aggregate functions
 # ----------
 test: ora_nested_aggregate
+
+# ----------
+# The numbers of lines in error messages and USER_SOURCE
+# ----------
+test: ora_source_lines
