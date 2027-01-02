@@ -41,6 +41,7 @@
 #include "commands/event_trigger.h"
 #include "commands/ora_system_trigger.h"
 #include "commands/explain_state.h"
+#include "commands/ora_ddl_commit.h"
 #include "commands/prepare.h"
 #include "commands/repack.h"
 #include "common/pg_prng.h"
@@ -1264,6 +1265,9 @@ exec_simple_query(const char *query_string)
 		/* If we got a cancel signal in parsing or prior command, quit */
 		CHECK_FOR_INTERRUPTS();
 
+		/* A DDL statement of Oracle commits, even if its analysis fails */
+		CommitBeforeAnalysis(parsetree);
+
 		/*
 		 * Set up a snapshot if parse analysis/planning will need one.
 		 */
@@ -1632,6 +1636,9 @@ exec_parse_message(const char *query_string,	/* string to execute */
 					(errcode(ERRCODE_IN_FAILED_SQL_TRANSACTION),
 					 errmsg("current transaction is aborted, "
 							"commands ignored until end of transaction block")));
+
+		/* A DDL statement of Oracle commits, even if its analysis fails */
+		CommitBeforeAnalysis(raw_parse_tree);
 
 		/*
 		 * Create the CachedPlanSource before we do parse analysis, since it
