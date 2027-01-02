@@ -25,4 +25,35 @@
 #define ALWAYS_SECURE_SEARCH_PATH_SQL \
 	"SELECT pg_catalog.set_config('search_path', '', false);"
 
+/*
+ * This one makes the output and input of Oracle's types for dates exact and
+ * independent of the settings of the server and its databases and roles, for
+ * connections that transmit values.  PostgreSQL's types can read these formats,
+ * too, and the output of PostgreSQL's types in the ISO style can be read with
+ * them.  TIMESTAMP WITH LOCAL TIME ZONE has no time zone in its output, so the
+ * time zone must be known as well.
+ *
+ * The other settings are for expressions that are sent to the server: these
+ * must mean the same there.
+ *
+ * It does nothing if the cluster isn't in Oracle mode.  Servers that report the
+ * parameter IVORYSQL_PARAMETER understand it; others don't need it.
+ */
+#define IVORYSQL_PARAMETER "ivorysql.compatible_mode"
+#define SET_TRANSMISSION_NLS_SQL \
+	"SELECT pg_catalog.set_config(s.name, f.value, false) " \
+	"FROM pg_catalog.pg_settings s JOIN (VALUES " \
+	"('TimeZone', 'GMT'), " \
+	"('ivorysql.datetime_ignore_nls_mask', '0'), " \
+	"('nls_calendar', 'GREGORIAN'), " \
+	"('nls_date_format', 'YYYY-MM-DD HH24:MI:SS BC'), " \
+	"('nls_date_language', 'AMERICAN'), " \
+	"('nls_numeric_characters', '.,'), " \
+	"('nls_sort', 'BINARY'), " \
+	"('nls_timestamp_format', 'YYYY-MM-DD HH24:MI:SS.FF6 BC'), " \
+	"('nls_timestamp_tz_format', 'YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM BC')) " \
+	"f(name, value) ON s.name = f.name " \
+	"WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_settings m " \
+	"WHERE m.name = 'ivorysql.database_mode' AND m.setting = 'pg')"
+
 #endif							/* CONNECT_H */

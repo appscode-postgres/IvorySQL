@@ -22,6 +22,7 @@
 #include "catalog/pg_user_mapping.h"
 #include "commands/defrem.h"
 #include "common/base64.h"
+#include "common/connect.h"
 #include "funcapi.h"
 #include "libpq/libpq-be.h"
 #include "libpq/libpq-be-fe-helpers.h"
@@ -868,6 +869,16 @@ configure_remote_session(PGconn *conn)
 		do_sql_command(conn, "SET extra_float_digits = 3");
 	else
 		do_sql_command(conn, "SET extra_float_digits = 2");
+
+	/* The same for Oracle's types for dates */
+	if (PQparameterStatus(conn, IVORYSQL_PARAMETER) != NULL)
+	{
+		PGresult   *res = pgfdw_exec_query(conn, SET_TRANSMISSION_NLS_SQL, NULL);
+
+		if (PQresultStatus(res) != PGRES_TUPLES_OK)
+			pgfdw_report_error(res, conn, SET_TRANSMISSION_NLS_SQL);
+		PQclear(res);
+	}
 }
 
 /*

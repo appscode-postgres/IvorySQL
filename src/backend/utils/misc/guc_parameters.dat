@@ -1573,6 +1573,15 @@
   options => 'case_conversion_mode',
 },
 
+# internal: set while values from or for another server are converted
+{ name => 'ivorysql.iso_datetime_io', type => 'enum', context => 'PGC_USERSET', group => 'DEVELOPER_OPTIONS',
+  short_desc => 'Lets Oracle\'s types for dates have the ISO format instead of the NLS formats.',
+  flags => 'GUC_NO_SHOW_ALL | GUC_NOT_IN_SAMPLE | GUC_DISALLOW_IN_FILE',
+  variable => 'iso_datetime_io',
+  boot_val => 'ISO_DATETIME_OFF',
+  options => 'iso_datetime_io_options',
+},
+
 { name => 'ivorysql.listen_addresses', type => 'string', context => 'PGC_POSTMASTER', group => 'CONN_AUTH_SETTINGS',
   short_desc => 'Sets the IPv4/IPv6 address(es) the Oracle-mode server listens on.',
   flags => 'GUC_LIST_INPUT',
