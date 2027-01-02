@@ -386,3 +386,77 @@ SELECT shows_body(5) FROM dual;
    Body: BEGIN RETURN n + 100; END
 (4 rows)
 
+-- N01: INSERT ... WITH FUNCTION ... SELECT
+CREATE TABLE wf_ins (a NUMBER, b NUMBER);
+BEGIN
+  EXECUTE IMMEDIATE 'INSERT INTO wf_ins
+    WITH FUNCTION wf_n(x NUMBER) RETURN NUMBER IS BEGIN RETURN x + 1; END;
+    SELECT wf_n(1), (SELECT wf_n(wf_n(5)) FROM dual) FROM dual';
+  EXECUTE IMMEDIATE 'INSERT INTO wf_ins (b)
+    WITH FUNCTION wf_n(x NUMBER) RETURN NUMBER IS BEGIN RETURN x + 1; END;
+    q AS (SELECT wf_n(10) AS c FROM dual)
+    SELECT c FROM q UNION ALL SELECT wf_n(c) FROM q';
+END;
+/
+SELECT * FROM wf_ins ORDER BY b;
+ a | b  
+---+----
+ 2 | 7
+   | 11
+   | 12
+(3 rows)
+
+-- N02: functions in a subquery or a view raise an error
+BEGIN
+  EXECUTE IMMEDIATE 'SELECT * FROM (WITH FUNCTION wf_n(x NUMBER) RETURN NUMBER IS BEGIN RETURN x + 1; END; SELECT wf_n(1) AS c FROM dual)';
+END;
+/
+ERROR:  functions and procedures in the WITH clause of a subquery are not supported
+LINE 1: SELECT * FROM (WITH FUNCTION wf_n(x NUMBER) RETURN NUMBER IS...
+                                     ^
+HINT:  Move them to the WITH clause at the beginning of the statement.
+QUERY:  SELECT * FROM (WITH FUNCTION wf_n(x NUMBER) RETURN NUMBER IS BEGIN RETURN x + 1; END; SELECT wf_n(1) AS c FROM dual)
+BEGIN
+  EXECUTE IMMEDIATE 'SELECT (WITH FUNCTION wf_n(x NUMBER) RETURN NUMBER IS BEGIN RETURN x + 1; END; SELECT wf_n(1) AS c FROM dual) FROM dual';
+END;
+/
+ERROR:  functions and procedures in the WITH clause of a subquery are not supported
+LINE 1: SELECT (WITH FUNCTION wf_n(x NUMBER) RETURN NUMBER IS BEGIN ...
+                              ^
+HINT:  Move them to the WITH clause at the beginning of the statement.
+QUERY:  SELECT (WITH FUNCTION wf_n(x NUMBER) RETURN NUMBER IS BEGIN RETURN x + 1; END; SELECT wf_n(1) AS c FROM dual) FROM dual
+BEGIN
+  EXECUTE IMMEDIATE 'WITH FUNCTION wf_n(x NUMBER) RETURN NUMBER IS BEGIN RETURN x + 1; END;
+    SELECT wf_n(a) FROM (WITH FUNCTION wf_n(x NUMBER) RETURN NUMBER IS BEGIN RETURN x + 2; END; SELECT wf_n(1) AS a FROM dual)';
+END;
+/
+ERROR:  functions and procedures in the WITH clause of a subquery are not supported
+LINE 2:     SELECT wf_n(a) FROM (WITH FUNCTION wf_n(x NUMBER) RETURN...
+                                               ^
+HINT:  Move them to the WITH clause at the beginning of the statement.
+QUERY:  WITH FUNCTION wf_n(x NUMBER) RETURN NUMBER IS BEGIN RETURN x + 1; END;
+    SELECT wf_n(a) FROM (WITH FUNCTION wf_n(x NUMBER) RETURN NUMBER IS BEGIN RETURN x + 2; END; SELECT wf_n(1) AS a FROM dual)
+BEGIN
+  EXECUTE IMMEDIATE 'CREATE VIEW wf_view AS WITH FUNCTION wf_n(x NUMBER) RETURN NUMBER IS BEGIN RETURN x + 1; END; SELECT wf_n(1) AS c FROM dual';
+END;
+/
+ERROR:  functions and procedures in the WITH clause of a view or rule are not supported
+HINT:  Create them with CREATE FUNCTION or in a package.
+BEGIN
+  EXECUTE IMMEDIATE 'CREATE MATERIALIZED VIEW wf_mview AS WITH FUNCTION wf_n(x NUMBER) RETURN NUMBER IS BEGIN RETURN x + 1; END; SELECT wf_n(1) AS c FROM dual';
+END;
+/
+ERROR:  functions and procedures in the WITH clause of a view or rule are not supported
+HINT:  Create them with CREATE FUNCTION or in a package.
+BEGIN
+  EXECUTE IMMEDIATE 'CREATE TABLE wf_ctas AS WITH FUNCTION wf_n(x NUMBER) RETURN NUMBER IS BEGIN RETURN x + 1; END; SELECT wf_n(1) AS c FROM dual';
+END;
+/
+SELECT * FROM wf_ctas;
+ c 
+---
+ 2
+(1 row)
+
+DROP TABLE wf_ctas;
+DROP TABLE wf_ins;

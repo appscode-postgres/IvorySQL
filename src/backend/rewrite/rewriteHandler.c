@@ -2216,6 +2216,13 @@ ApplyRetrieveRule(Query *parsetree,
 				 errmsg("access to non-system view \"%s\" is restricted",
 						RelationGetRelationName(relation))));
 
+	/* Older versions have created such views; see DefineQueryRewrite(). */
+	if (linitial_node(Query, rule->actions)->withFuncDefs != NIL)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("view \"%s\" has a function or procedure in its WITH clause, which is not supported",
+						RelationGetRelationName(relation))));
+
 	if (relation->rd_rel->relkind == RELKIND_VIEW)
 		check_view_vars((Node *) parsetree, relation, rt_index, 0);
 

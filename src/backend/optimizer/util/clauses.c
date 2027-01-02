@@ -6169,6 +6169,7 @@ inline_function(Oid funcid, Oid result_type, int32 result_typmod,
 		querytree->hasTargetSRFs ||
 		querytree->hasSubLinks ||
 		querytree->cteList ||
+		querytree->withFuncDefs ||
 		querytree->rtable ||
 		querytree->jointree->fromlist ||
 		querytree->jointree->quals ||
@@ -6883,7 +6884,8 @@ inline_sql_function_in_from(PlannerInfo *root,
 	 * The single command must be a plain SELECT.
 	 */
 	if (!IsA(querytree, Query) ||
-		querytree->commandType != CMD_SELECT)
+		querytree->commandType != CMD_SELECT ||
+		querytree->withFuncDefs != NIL)
 		return NULL;
 
 	/*
