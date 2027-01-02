@@ -37,6 +37,17 @@ rowid_check_applicable(ClusterInfo *cluster)
 }
 
 /*
+ * version_hook functions for check_for_data_types_usage in order to determine
+ * whether a data type check should be executed for the cluster in question or
+ * not.
+ */
+bool
+oratimestamptz_check_applicable(ClusterInfo *cluster)
+{
+	return cluster->controldata.cat_ver < ORATIMESTAMPTZ_FORMAT_CHANGE_CAT_VER;
+}
+
+/*
  * Older servers can't support newer protocol versions, so their connection
  * strings will need to lock max_protocol_version to 3.0.
  */

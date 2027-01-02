@@ -50,6 +50,7 @@
 #include "utils/guc.h"
 #include "utils/numeric.h"
 #include "utils/ora_nls.h"
+#include "utils/ora_timestamptz.h"
 #include "utils/timestamp.h"
 
 #include "../include/common_datatypes.h"
@@ -105,7 +106,6 @@ PG_FUNCTION_INFO_V1(oratimestamp_le_oratimestampltz);
 PG_FUNCTION_INFO_V1(oratimestamp_ge_oratimestampltz);
 
 PG_FUNCTION_INFO_V1(oratimestamp_oradate);
-PG_FUNCTION_INFO_V1(oratimestamp_oratimestamptz);
 PG_FUNCTION_INFO_V1(oratimestamp_oratimestampltz);
 
 PG_FUNCTION_INFO_V1(oratimestamp_mi);
@@ -116,20 +116,17 @@ PG_FUNCTION_INFO_V1(oradate_pl_interval);
 PG_FUNCTION_INFO_V1(oradate_mi_interval);
 PG_FUNCTION_INFO_V1(oratimestamp_pl_interval);
 PG_FUNCTION_INFO_V1(oratimestamp_mi_interval);
-PG_FUNCTION_INFO_V1(oratimestamptz_pl_interval);
-PG_FUNCTION_INFO_V1(oratimestamptz_mi_interval);
+PG_FUNCTION_INFO_V1(oratimestampltz_pl_interval);
+PG_FUNCTION_INFO_V1(oratimestampltz_mi_interval);
 PG_FUNCTION_INFO_V1(interval_pl_oradate);
 PG_FUNCTION_INFO_V1(interval_pl_oratimestamp);
-PG_FUNCTION_INFO_V1(interval_pl_oratimestamptz);
+PG_FUNCTION_INFO_V1(interval_pl_oratimestampltz);
 PG_FUNCTION_INFO_V1(oradate_pl_number);
 PG_FUNCTION_INFO_V1(number_pl_oradate);
 PG_FUNCTION_INFO_V1(oradate_mi_number);
 PG_FUNCTION_INFO_V1(oratimestamp_pl_number);
 PG_FUNCTION_INFO_V1(number_pl_oratimestamp);
 PG_FUNCTION_INFO_V1(oratimestamp_mi_number);
-PG_FUNCTION_INFO_V1(oratimestamptz_mi_number);
-PG_FUNCTION_INFO_V1(oratimestamptz_pl_number);
-PG_FUNCTION_INFO_V1(number_pl_oratimestamptz);
 
 
 void
@@ -334,7 +331,7 @@ oratimestamp_out(PG_FUNCTION_ARGS)
 
 	if (strcmp(nls_timestamp_format, "pg") != 0)
 	{
-		PG_RETURN_CSTRING(ora_timestamp_output(fcinfo, false, nls_timestamp_format));
+		PG_RETURN_CSTRING(ora_timestamp_output(fcinfo, ORATIMESTAMPOID, nls_timestamp_format));
 	}
 	else
 		return DirectFunctionCall1(timestamp_out, TimestampTzGetDatum(timestamp));
@@ -528,10 +525,10 @@ Datum
 oratimestamp_eq_oratimestamptz(PG_FUNCTION_ARGS)
 {
 	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(0);
-	TimestampTz dt2 = PG_GETARG_TIMESTAMPTZ(1);
+	TimestampTz dt2 = PG_GETARG_ORATZ_MOMENT(1);
 	TimestampTz dt1;
 
-	dt1 = timestamp2timestamptz(timestampVal);
+	dt1 = SESSION_MOMENT(timestampVal);
 
 	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) == 0);
 }
@@ -540,10 +537,10 @@ Datum
 oratimestamp_ne_oratimestamptz(PG_FUNCTION_ARGS)
 {
 	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(0);
-	TimestampTz dt2 = PG_GETARG_TIMESTAMPTZ(1);
+	TimestampTz dt2 = PG_GETARG_ORATZ_MOMENT(1);
 	TimestampTz dt1;
 
-	dt1 = timestamp2timestamptz(timestampVal);
+	dt1 = SESSION_MOMENT(timestampVal);
 
 	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) != 0);
 }
@@ -552,10 +549,10 @@ Datum
 oratimestamp_lt_oratimestamptz(PG_FUNCTION_ARGS)
 {
 	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(0);
-	TimestampTz dt2 = PG_GETARG_TIMESTAMPTZ(1);
+	TimestampTz dt2 = PG_GETARG_ORATZ_MOMENT(1);
 	TimestampTz dt1;
 
-	dt1 = timestamp2timestamptz(timestampVal);
+	dt1 = SESSION_MOMENT(timestampVal);
 
 	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) < 0);
 }
@@ -564,10 +561,10 @@ Datum
 oratimestamp_gt_oratimestamptz(PG_FUNCTION_ARGS)
 {
 	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(0);
-	TimestampTz dt2 = PG_GETARG_TIMESTAMPTZ(1);
+	TimestampTz dt2 = PG_GETARG_ORATZ_MOMENT(1);
 	TimestampTz dt1;
 
-	dt1 = timestamp2timestamptz(timestampVal);
+	dt1 = SESSION_MOMENT(timestampVal);
 
 	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) > 0);
 }
@@ -576,10 +573,10 @@ Datum
 oratimestamp_le_oratimestamptz(PG_FUNCTION_ARGS)
 {
 	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(0);
-	TimestampTz dt2 = PG_GETARG_TIMESTAMPTZ(1);
+	TimestampTz dt2 = PG_GETARG_ORATZ_MOMENT(1);
 	TimestampTz dt1;
 
-	dt1 = timestamp2timestamptz(timestampVal);
+	dt1 = SESSION_MOMENT(timestampVal);
 
 	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) <= 0);
 }
@@ -588,10 +585,10 @@ Datum
 oratimestamp_ge_oratimestamptz(PG_FUNCTION_ARGS)
 {
 	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(0);
-	TimestampTz dt2 = PG_GETARG_TIMESTAMPTZ(1);
+	TimestampTz dt2 = PG_GETARG_ORATZ_MOMENT(1);
 	TimestampTz dt1;
 
-	dt1 = timestamp2timestamptz(timestampVal);
+	dt1 = SESSION_MOMENT(timestampVal);
 
 	PG_RETURN_BOOL(timestamp_cmp_internal(dt1, dt2) >= 0);
 }
@@ -696,10 +693,10 @@ Datum
 oratimestamp_cmp_oratimestamptz(PG_FUNCTION_ARGS)
 {
 	Timestamp	timestampVal = PG_GETARG_TIMESTAMP(0);
-	TimestampTz dt2 = PG_GETARG_TIMESTAMPTZ(1);
+	TimestampTz dt2 = PG_GETARG_ORATZ_MOMENT(1);
 	TimestampTz dt1;
 
-	dt1 = timestamp2timestamptz(timestampVal);
+	dt1 = SESSION_MOMENT(timestampVal);
 
 	PG_RETURN_INT32(timestamp_cmp_internal(dt1, dt2));
 }
@@ -814,17 +811,6 @@ oratimestamp_oradate(PG_FUNCTION_ARGS)
 }
 
 
-
-/* oratimestamp_oratimestamptz()
- * Convert oratimestamp to oratimestamptz
- */
-Datum
-oratimestamp_oratimestamptz(PG_FUNCTION_ARGS)
-{
-	Timestamp	timestamp = PG_GETARG_TIMESTAMP(0);
-
-	PG_RETURN_TIMESTAMPTZ(timestamp2timestamptz(timestamp));
-}
 
 /* oratimestamp_oratimestampltz()
  * Convert oratimestamp to oratimestampltz
@@ -1221,7 +1207,7 @@ oratimestamp_mi_interval(PG_FUNCTION_ARGS)
  *
  */
 Datum
-oratimestamptz_pl_interval(PG_FUNCTION_ARGS)
+oratimestampltz_pl_interval(PG_FUNCTION_ARGS)
 {
 	TimestampTz timestamp = PG_GETARG_TIMESTAMPTZ(0);
 	Interval   *span = PG_GETARG_INTERVAL_P(1);
@@ -1308,7 +1294,7 @@ oratimestamptz_pl_interval(PG_FUNCTION_ARGS)
  * note that, the operation of oratimestampltz minus interval also use this.
  */
 Datum
-oratimestamptz_mi_interval(PG_FUNCTION_ARGS)
+oratimestampltz_mi_interval(PG_FUNCTION_ARGS)
 {
 	TimestampTz timestamp = PG_GETARG_TIMESTAMPTZ(0);
 	Interval   *span = PG_GETARG_INTERVAL_P(1);
@@ -1318,7 +1304,7 @@ oratimestamptz_mi_interval(PG_FUNCTION_ARGS)
 	tspan.day = -span->day;
 	tspan.time = -span->time;
 
-	return DirectFunctionCall2(oratimestamptz_pl_interval,
+	return DirectFunctionCall2(oratimestampltz_pl_interval,
 							   TimestampGetDatum(timestamp),
 							   PointerGetDatum(&tspan));
 }
@@ -1363,12 +1349,12 @@ interval_pl_oratimestamp(PG_FUNCTION_ARGS)
  * note that, the operation of interval plus oratimestampltz also use this.
  */
 Datum
-interval_pl_oratimestamptz(PG_FUNCTION_ARGS)
+interval_pl_oratimestampltz(PG_FUNCTION_ARGS)
 {
 	Interval   *span = PG_GETARG_INTERVAL_P(0);
 	TimestampTz timestamp = PG_GETARG_TIMESTAMPTZ(1);
 
-	return DirectFunctionCall2(oratimestamptz_pl_interval,
+	return DirectFunctionCall2(oratimestampltz_pl_interval,
 							   TimestampGetDatum(timestamp),
 							   PointerGetDatum(span));
 }
@@ -1574,126 +1560,3 @@ oratimestamp_mi_number(PG_FUNCTION_ARGS)
 	PG_RETURN_TIMESTAMP(result);
 }
 
-/*
- * Compatible oracle
- * The arithmetic operation of oratimestamptz minus number, Result
- * type is oradate.
- */
-Datum
-oratimestamptz_mi_number(PG_FUNCTION_ARGS)
-{
-	TimestampTz timestamp = PG_GETARG_TIMESTAMPTZ(0);
-	Numeric		num = PG_GETARG_NUMERIC(1);
-	float8		mi;
-	Timestamp	result;
-	struct pg_tm tt,
-			   *tm = &tt;
-	fsec_t		fsec;
-	int			tz;
-
-	if (TIMESTAMP_NOT_FINITE(timestamp))
-		result = timestamp;
-	else
-	{
-		if (timestamp2tm(timestamp, &tz, tm, &fsec, NULL, NULL) != 0)
-			ereport(ERROR,
-					(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-					 errmsg("timestamp out of range")));
-
-		/* Convert timestamp to date ignore fractional second */
-		if (tm2timestamp(tm, 0, NULL, &result) != 0)
-			ereport(ERROR,
-					(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-					 errmsg("timestamp out of range")));
-
-		mi = DatumGetFloat8(DirectFunctionCall1(numeric_float8, NumericGetDatum(num)));
-		mi = rint(mi * USECS_PER_DAY);
-		result = result - mi;
-	}
-
-	PG_RETURN_TIMESTAMP(result);
-}
-
-/*
- * Compatible oracle
- * The arithmetic operation of oratimestamptz plus number, Result
- * type is oradate.
- */
-Datum
-oratimestamptz_pl_number(PG_FUNCTION_ARGS)
-{
-	TimestampTz timestamp = PG_GETARG_TIMESTAMPTZ(0);
-	Numeric		num = PG_GETARG_NUMERIC(1);
-	float8		addend;
-	Timestamp	result;
-	struct pg_tm tt,
-			   *tm = &tt;
-	fsec_t		fsec;
-	int			tz;
-
-	if (TIMESTAMP_NOT_FINITE(timestamp))
-		result = timestamp;
-	else
-	{
-		/* Convert timestamp to TM and ignore time zone */
-		if (timestamp2tm(timestamp, &tz, tm, &fsec, NULL, NULL) != 0)
-			ereport(ERROR,
-					(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-					 errmsg("timestamp out of range")));
-
-		/* Convert timestamp to date ignore time zone and fractional second */
-		if (tm2timestamp(tm, 0, NULL, &result) != 0)
-			ereport(ERROR,
-					(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-					 errmsg("timestamp out of range")));
-
-		addend = DatumGetFloat8(DirectFunctionCall1(numeric_float8, NumericGetDatum(num)));
-		addend = rint(addend * USECS_PER_DAY);
-
-		result = result + addend;
-	}
-
-	PG_RETURN_TIMESTAMP(result);
-}
-
-/*
- * Compatible oracle
- * The arithmetic operation of number plus oratimestamptz, Result
- * type is oradate.
- */
-Datum
-number_pl_oratimestamptz(PG_FUNCTION_ARGS)
-{
-	Numeric		num = PG_GETARG_NUMERIC(0);
-	TimestampTz timestamp = PG_GETARG_TIMESTAMPTZ(1);
-	float8		addend;
-	Timestamp	result;
-	struct pg_tm tt,
-			   *tm = &tt;
-	fsec_t		fsec;
-	int			tz;
-
-	if (TIMESTAMP_NOT_FINITE(timestamp))
-		result = timestamp;
-	else
-	{
-		/* Convert timestamp to TM and ignore time zone */
-		if (timestamp2tm(timestamp, &tz, tm, &fsec, NULL, NULL) != 0)
-			ereport(ERROR,
-					(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-					 errmsg("timestamp out of range")));
-
-		/* Convert timestamp to date ignore time zone and fractional second */
-		if (tm2timestamp(tm, 0, NULL, &result) != 0)
-			ereport(ERROR,
-					(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
-					 errmsg("timestamp out of range")));
-
-		addend = DatumGetFloat8(DirectFunctionCall1(numeric_float8, NumericGetDatum(num)));
-		addend = rint(addend * USECS_PER_DAY);
-
-		result = result + addend;
-	}
-
-	PG_RETURN_TIMESTAMP(result);
-}

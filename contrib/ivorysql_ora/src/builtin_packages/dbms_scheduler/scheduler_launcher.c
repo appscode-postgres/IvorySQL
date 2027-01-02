@@ -1106,11 +1106,9 @@ scheduler_claim_due_jobs(int limit, TimestampTz *next_due)
 		char	   *interval = SPI_getvalue(tup, desc, 6);
 
 		rows[i].job_id = DatumGetInt64(SPI_getbinval(tup, desc, 1, &isnull));
-		rows[i].req_start = DatumGetTimestampTz(SPI_getbinval(tup, desc, 4, &isnull));
-		rows[i].start_date = DatumGetTimestampTz(SPI_getbinval(tup, desc, 5,
-															   &rows[i].start_isnull));
-		rows[i].end_date = DatumGetTimestampTz(SPI_getbinval(tup, desc, 7,
-															 &rows[i].end_isnull));
+		rows[i].req_start = sched_get_moment(tup, desc, 4, &isnull);
+		rows[i].start_date = sched_get_moment(tup, desc, 5, &rows[i].start_isnull);
+		rows[i].end_date = sched_get_moment(tup, desc, 7, &rows[i].end_isnull);
 
 		oldcxt = MemoryContextSwitchTo(caller_ctx);
 		rows[i].job_owner = pstrdup(owner);
@@ -1189,11 +1187,9 @@ scheduler_claim_due_jobs(int limit, TimestampTz *next_due)
 						  0, NULL, NULL, NULL) == 1)
 	{
 		bool		isnull;
-		Datum		d = SPI_getbinval(SPI_tuptable->vals[0],
-									  SPI_tuptable->tupdesc, 1, &isnull);
 
-		if (!isnull)
-			*next_due = DatumGetTimestampTz(d);
+		*next_due = sched_get_moment(SPI_tuptable->vals[0],
+									 SPI_tuptable->tupdesc, 1, &isnull);
 	}
 
 	SPI_finish();

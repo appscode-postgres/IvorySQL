@@ -47,8 +47,11 @@ my $values = q{
 	SELECT indexdef FROM pg_indexes WHERE indexname = 'numbers_i';
 	SELECT to_char(d, 'SYYYY-MM-DD HH24:MI:SS'),
 	       to_char(ts, 'SYYYY-MM-DD HH24:MI:SS.FF6'),
-	       to_char(tz, 'SYYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM')
+	       to_char(tz, 'SYYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM TZR')
 	  FROM times ORDER BY id;
+	SELECT to_char(z, 'YYYY-MM-DD HH24:MI TZH:TZM TZR'), to_char(o, 'YYYY-MM-DD HH24:MI TZR')
+	  FROM zones;
+	SELECT id, tableoid::regclass FROM zone_part ORDER BY id;
 	SELECT tableoid::regclass, to_char(d, 'HH24:MI:SS') FROM part ORDER BY d;
 };
 $node->safe_psql(
@@ -58,7 +61,21 @@ $node->safe_psql(
 	  (1, to_date('2024-02-29 23:59:58', 'YYYY-MM-DD HH24:MI:SS'),
 	   to_timestamp('2024-02-29 23:59:58.123456', 'YYYY-MM-DD HH24:MI:SS.FF6'),
 	   to_timestamp_tz('1924-02-29 23:59:58.5 -03:30', 'YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM')),
-	  (2, to_date('-0044-03-15 12:00:01', 'SYYYY-MM-DD HH24:MI:SS'), NULL, NULL);
+	  (2, to_date('-0044-03-15 12:00:01', 'SYYYY-MM-DD HH24:MI:SS'), NULL, NULL),
+	  (3, NULL, NULL, TIMESTAMP '2026-10-25 02:30:00 Europe/Berlin CEST'),
+	  (4, NULL, NULL, TIMESTAMP '2026-10-25 02:30:00 Europe/Berlin CET'),
+	  (5, NULL, NULL, TIMESTAMP '-0044-03-15 12:00:00 America/New_York'),
+	  (6, NULL, NULL, TIMESTAMP '2026-10-25 02:30:00 +05:45');
+	CREATE TABLE zones (id int,
+	  z timestamp with time zone DEFAULT TIMESTAMP '2026-10-25 02:30:00 Europe/Berlin CEST',
+	  o timestamp with time zone DEFAULT TIMESTAMP '2026-10-25 02:30:00 -03:30',
+	  CHECK (z < TIMESTAMP '2026-10-25 02:30:00 Europe/Berlin CET'));
+	INSERT INTO zones (id) VALUES (1);
+	CREATE TABLE zone_part (id int, z timestamp with time zone) PARTITION BY RANGE (z) (
+	  PARTITION summer VALUES LESS THAN (TIMESTAMP '2026-10-25 02:30:00 Europe/Berlin CET'),
+	  PARTITION winter VALUES LESS THAN (TIMESTAMP '2027-10-25 00:00:00 UTC'));
+	INSERT INTO zone_part VALUES (1, TIMESTAMP '2026-10-25 02:30:00 Europe/Berlin CEST'),
+	  (2, TIMESTAMP '2026-10-25 02:30:00 Europe/Berlin CET');
 	CREATE TABLE part (d date) PARTITION BY RANGE (d) (
 	  PARTITION am VALUES LESS THAN (to_date('2024-01-01 12:30', 'YYYY-MM-DD HH24:MI')),
 	  PARTITION pm VALUES LESS THAN (to_date('2024-01-02', 'YYYY-MM-DD')));
@@ -77,6 +94,10 @@ my $expected =
 like($expected, qr/^2\|1\.5\|1\.53,5\|3,5\n11\|2\.5\|2\.51,5\|1,5$/m,
 	'numbers in the source');
 like($expected, qr/-0044-03-15 12:00:01/, 'year BC in the source');
+like($expected, qr/02:30:00.000000 \+02:00 EUROPE\/BERLIN\n.*02:30:00.000000 \+01:00 EUROPE\/BERLIN/,
+	'summer and winter in the source');
+like($expected, qr/^2026-10-25 02:30 \+02:00 EUROPE\/BERLIN\|2026-10-25 02:30 -03:30$/m,
+	'defaults with a time zone in the source');
 like($expected, qr/part_am\|12:29:59\npart_pm\|12:30:00/,
 	'partitions in the source');
 

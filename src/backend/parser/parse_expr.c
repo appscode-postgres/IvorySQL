@@ -2246,6 +2246,52 @@ transformObjectValue(ParseState *pstate, FuncCall *fn)
 	return result;
 }
 
+/*
+ * EXTRACT from TIMESTAMP WITH TIME ZONE has functions of its own: date and time
+ * are those in UTC, and a part of the time zone can be a string.
+ *
+ * For TIMESTAMP WITH LOCAL TIME ZONE, everything is in the time zone of the
+ * session.  So date and time are those of its TIMESTAMP, and the parts of the time
+ * zone those of its TIMESTAMP WITH TIME ZONE.
+ */
+static FuncCall *
+transformOraExtract(ParseState *pstate, FuncCall *fn, List *targs)
+{
+	Const	   *field;
+	char	   *name = "_extract_timestamptz";
+	Oid			type;
+
+	if (fn->funcformat != COERCE_SQL_SYNTAX || list_length(targs) != 2 ||
+		list_length(fn->funcname) != 2 ||
+		strcmp(strVal(linitial(fn->funcname)), "pg_catalog") != 0 ||
+		strcmp(strVal(lsecond(fn->funcname)), "extract") != 0)
+		return fn;
+	field = (Const *) linitial(targs);
+	type = getBaseType(exprType(lsecond(targs)));
+	if (type == ORATIMESTAMPLTZOID && IsA(field, Const) &&
+		!field->constisnull && field->consttype == UNKNOWNOID)
+	{
+		bool		zone = pg_strncasecmp(DatumGetCString(field->constvalue), "timezone_", 9) == 0;
+
+		type = zone ? ORATIMESTAMPTZOID : ORATIMESTAMPOID;
+		lsecond(targs) = coerce_to_target_type(pstate, lsecond(targs),
+											   exprType(lsecond(targs)),
+											   type, -1, COERCION_EXPLICIT,
+											   COERCE_EXPLICIT_CAST, -1);
+	}
+	if (type != ORATIMESTAMPTZOID)
+		return fn;
+
+	if (IsA(field, Const) && !field->constisnull && field->consttype == UNKNOWNOID &&
+		(pg_strcasecmp(DatumGetCString(field->constvalue), "timezone_region") == 0 ||
+		 pg_strcasecmp(DatumGetCString(field->constvalue), "timezone_abbr") == 0))
+		name = "_extract_timezone";
+
+	fn = copyObject(fn);
+	fn->funcname = list_make2(makeString("sys"), makeString(name));
+	return fn;
+}
+
 static Node *
 transformFuncCall(ParseState *pstate, FuncCall *fn)
 {
@@ -2429,6 +2475,9 @@ transformFuncCall(ParseState *pstate, FuncCall *fn)
 												 EXPR_KIND_ORDER_BY));
 		}
 	}
+
+	if (compatible_db == ORA_PARSER)
+		fn = transformOraExtract(pstate, fn, targs);
 
 	/* ParseFuncOrColumn coerces the arguments in place, so look at this now */
 	if (compatible_db == ORA_PARSER && list_length(targs) == 1)

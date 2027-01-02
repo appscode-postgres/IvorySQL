@@ -5079,12 +5079,29 @@ WHERE oid = 9513;
 
 /* CREATE CAST */
 ----------- Compatible Postgresql Cast -----------
+CREATE FUNCTION sys.oratimestamptz_timestamptz(sys.oratimestamptz)
+RETURNS pg_catalog.timestamptz
+AS 'MODULE_PATHNAME','oratimestamptz_timestamptz'
+LANGUAGE C
+PARALLEL SAFE
+STRICT
+IMMUTABLE;
+
 CREATE CAST (sys.oratimestamptz AS pg_catalog.timestamptz)
-WITHOUT FUNCTION
+WITH FUNCTION sys.oratimestamptz_timestamptz(sys.oratimestamptz)
 AS IMPLICIT;
 
+/* The result is in the time zone of the session */
+CREATE FUNCTION sys.timestamptz_oratimestamptz(pg_catalog.timestamptz)
+RETURNS sys.oratimestamptz
+AS 'MODULE_PATHNAME','timestamptz_oratimestamptz'
+LANGUAGE C
+PARALLEL SAFE
+STRICT
+STABLE;
+
 CREATE CAST (pg_catalog.timestamptz AS sys.oratimestamptz)
-WITHOUT FUNCTION
+WITH FUNCTION sys.timestamptz_oratimestamptz(pg_catalog.timestamptz)
 AS IMPLICIT;
 
 ----------- Compatible Oracle Cast -----------
@@ -5123,7 +5140,7 @@ AS 'MODULE_PATHNAME','oratimestamptz_oradate'
 LANGUAGE C
 PARALLEL SAFE
 STRICT
-STABLE;
+IMMUTABLE;
 
 CREATE CAST (sys.oratimestamptz AS sys.oradate)
 WITH FUNCTION sys.oratimestamptz_oradate(sys.oratimestamptz)
@@ -5135,14 +5152,22 @@ AS 'MODULE_PATHNAME','oratimestamptz_oratimestamp'
 LANGUAGE C
 PARALLEL SAFE
 STRICT
-STABLE;
+IMMUTABLE;
 
 CREATE CAST (sys.oratimestamptz AS sys.oratimestamp)
 WITH FUNCTION sys.oratimestamptz_oratimestamp(sys.oratimestamptz)
 AS IMPLICIT;
 
+CREATE FUNCTION sys.oratimestamptz_oratimestampltz(sys.oratimestamptz)
+RETURNS sys.oratimestampltz
+AS 'MODULE_PATHNAME','oratimestamptz_timestamptz'
+LANGUAGE C
+PARALLEL SAFE
+STRICT
+IMMUTABLE;
+
 CREATE CAST (sys.oratimestamptz AS sys.oratimestampltz)
-WITHOUT FUNCTION 
+WITH FUNCTION sys.oratimestamptz_oratimestampltz(sys.oratimestamptz)
 AS IMPLICIT;
 
 /* CREATE OPERATOR */
@@ -5611,8 +5636,8 @@ STABLE;
 
 CREATE FUNCTION sys.oratimestamptz_sortsupport(internal)
 RETURNS void
-AS 'timestamp_sortsupport'
-LANGUAGE internal
+AS 'MODULE_PATHNAME','oratimestamptz_sortsupport'
+LANGUAGE C
 PARALLEL SAFE
 STRICT
 IMMUTABLE;
@@ -5660,10 +5685,19 @@ PARALLEL SAFE
 STRICT
 IMMUTABLE;
 
+CREATE FUNCTION sys.oratimestamptz_hash_extended(sys.oratimestamptz, int8)
+RETURNS bigint
+AS 'MODULE_PATHNAME','oratimestamptz_hash_extended'
+LANGUAGE C
+PARALLEL SAFE
+STRICT
+IMMUTABLE;
+
 CREATE OPERATOR CLASS sys.oratimestamptz_ops
     DEFAULT FOR TYPE sys.oratimestamptz USING hash AS
 		OPERATOR        1       = (sys.oratimestamptz, sys.oratimestamptz),
-        FUNCTION        1       sys.oratimestamptz_hash(sys.oratimestamptz);		
+        FUNCTION        1       sys.oratimestamptz_hash(sys.oratimestamptz),
+        FUNCTION        2       sys.oratimestamptz_hash_extended(sys.oratimestamptz, int8);		
 
 /*
  * Brin index support
@@ -5871,8 +5905,17 @@ CREATE CAST (sys.oratimestampltz AS sys.oratimestamp)
 WITH FUNCTION sys.oratimestampltz_oratimestamp(sys.oratimestampltz)
 AS IMPLICIT;
 
+/* The result is in the time zone of the session */
+CREATE FUNCTION sys.oratimestampltz_oratimestamptz(sys.oratimestampltz)
+RETURNS sys.oratimestamptz
+AS 'MODULE_PATHNAME','timestamptz_oratimestamptz'
+LANGUAGE C
+PARALLEL SAFE
+STRICT
+STABLE;
+
 CREATE CAST (sys.oratimestampltz AS sys.oratimestamptz)
-WITHOUT FUNCTION 
+WITH FUNCTION sys.oratimestampltz_oratimestamptz(sys.oratimestampltz)
 AS IMPLICIT;
 
 /* CREATE OPERATOR */
@@ -7236,11 +7279,11 @@ CREATE OPERATOR - (
 /* oradate - oratimestamptz */
 CREATE FUNCTION sys.oradate_mi_oratimestampltz(sys.oradate, sys.oratimestamptz)
 RETURNS sys.dsinterval
-AS 'MODULE_PATHNAME','oradate_mi_oratimestampltz'
+AS 'MODULE_PATHNAME','oradatetime_mi_oratimestamptz'
 LANGUAGE C
 PARALLEL SAFE
 STRICT
-IMMUTABLE;
+STABLE;
 
 CREATE OPERATOR - (
 	procedure = sys.oradate_mi_oratimestampltz,
@@ -7395,11 +7438,11 @@ CREATE OPERATOR - (
 /* oratimestamp - oratimestamptz */
 CREATE FUNCTION sys.oradate_mi_oratimestampltz(sys.oratimestamp, sys.oratimestamptz)
 RETURNS sys.dsinterval
-AS 'MODULE_PATHNAME','oradate_mi_oratimestampltz'
+AS 'MODULE_PATHNAME','oradatetime_mi_oratimestamptz'
 LANGUAGE C
 PARALLEL SAFE
 STRICT
-IMMUTABLE;
+STABLE;
 
 CREATE OPERATOR - (
 	procedure = sys.oradate_mi_oratimestampltz,
@@ -7526,7 +7569,7 @@ CREATE OPERATOR + (
 /* oratimestamptz - oratimestamptz */
 CREATE FUNCTION sys.oratimestamp_mi(sys.oratimestamptz, sys.oratimestamptz)
 RETURNS sys.dsinterval
-AS 'MODULE_PATHNAME','oratimestamp_mi'
+AS 'MODULE_PATHNAME','oratimestamptz_mi'
 LANGUAGE C
 PARALLEL SAFE
 STRICT
@@ -7541,11 +7584,11 @@ CREATE OPERATOR - (
 /* oratimestamptz - oradate */
 CREATE FUNCTION sys.oratimestampltz_mi_oradate(sys.oratimestamptz, sys.oradate)
 RETURNS sys.dsinterval
-AS 'MODULE_PATHNAME','oratimestampltz_mi_oradate'
+AS 'MODULE_PATHNAME','oratimestamptz_mi_oradatetime'
 LANGUAGE C
 PARALLEL SAFE
 STRICT
-IMMUTABLE;
+STABLE;
 
 CREATE OPERATOR - (
 	procedure = sys.oratimestampltz_mi_oradate,
@@ -7556,11 +7599,11 @@ CREATE OPERATOR - (
 /* oratimestamptz - oratimestamp */
 CREATE FUNCTION sys.oratimestampltz_mi_oradate(sys.oratimestamptz, sys.oratimestamp)
 RETURNS sys.dsinterval
-AS 'MODULE_PATHNAME','oratimestampltz_mi_oradate'
+AS 'MODULE_PATHNAME','oratimestamptz_mi_oradatetime'
 LANGUAGE C
 PARALLEL SAFE
 STRICT
-IMMUTABLE;
+STABLE;
 
 CREATE OPERATOR - (
 	procedure = sys.oratimestampltz_mi_oradate,
@@ -7571,7 +7614,7 @@ CREATE OPERATOR - (
 /* oratimestamptz - oratimestampltz */
 CREATE FUNCTION sys.oratimestamp_mi(sys.oratimestamptz, sys.oratimestampltz)
 RETURNS sys.dsinterval
-AS 'MODULE_PATHNAME','oratimestamp_mi'
+AS 'MODULE_PATHNAME','oratimestamptz_mi_oratimestampltz'
 LANGUAGE C
 PARALLEL SAFE
 STRICT
@@ -7586,7 +7629,7 @@ CREATE OPERATOR - (
 /* oratimestamptz - interval year to month */
 CREATE FUNCTION sys.oratimestamptz_mi_yminterval(sys.oratimestamptz, sys.yminterval)
 RETURNS sys.oratimestamptz
-AS 'MODULE_PATHNAME','oratimestamptz_mi_interval'
+AS 'MODULE_PATHNAME','oratimestamptz_subtract_interval'
 LANGUAGE C
 PARALLEL SAFE
 STRICT
@@ -7601,7 +7644,7 @@ CREATE OPERATOR - (
 /* oratimestamptz - interval day to second */
 CREATE FUNCTION sys.oratimestamptz_mi_dsinterval(sys.oratimestamptz, sys.dsinterval)
 RETURNS sys.oratimestamptz
-AS 'MODULE_PATHNAME','oratimestamptz_mi_interval'
+AS 'MODULE_PATHNAME','oratimestamptz_subtract_interval'
 LANGUAGE C
 PARALLEL SAFE
 STRICT
@@ -7634,7 +7677,7 @@ CREATE OPERATOR - (
 /* oratimestamptz + interval year to month */
 CREATE FUNCTION sys.oratimestamptz_pl_yminterval(sys.oratimestamptz, sys.yminterval)
 RETURNS sys.oratimestamptz
-AS 'MODULE_PATHNAME','oratimestamptz_pl_interval'
+AS 'MODULE_PATHNAME','oratimestamptz_add_interval'
 LANGUAGE C
 PARALLEL SAFE
 STRICT
@@ -7650,7 +7693,7 @@ CREATE OPERATOR + (
 /* oratimestamptz + interval day to second */
 CREATE FUNCTION sys.oratimestamptz_pl_dsinterval(sys.oratimestamptz, sys.dsinterval)
 RETURNS sys.oratimestamptz
-AS 'MODULE_PATHNAME','oratimestamptz_pl_interval'
+AS 'MODULE_PATHNAME','oratimestamptz_add_interval'
 LANGUAGE C
 PARALLEL SAFE
 STRICT
@@ -7730,7 +7773,7 @@ CREATE OPERATOR - (
 /* oratimestampltz - oratimestamptz */
 CREATE FUNCTION sys.oratimestamp_mi(sys.oratimestampltz, sys.oratimestamptz)
 RETURNS sys.dsinterval
-AS 'MODULE_PATHNAME','oratimestamp_mi'
+AS 'MODULE_PATHNAME','oratimestampltz_mi_oratimestamptz'
 LANGUAGE C
 PARALLEL SAFE
 STRICT
@@ -7745,7 +7788,7 @@ CREATE OPERATOR - (
 /* oratimestampltz - interval year to month */
 CREATE FUNCTION sys.oratimestampltz_mi_yminterval(sys.oratimestampltz, sys.yminterval)
 RETURNS sys.oratimestampltz
-AS 'MODULE_PATHNAME','oratimestamptz_mi_interval'
+AS 'MODULE_PATHNAME','oratimestampltz_mi_interval'
 LANGUAGE C
 PARALLEL SAFE
 STRICT
@@ -7760,7 +7803,7 @@ CREATE OPERATOR - (
 /* oratimestampltz - interval day to second */
 CREATE FUNCTION sys.oratimestampltz_mi_dsinterval(sys.oratimestampltz, sys.dsinterval)
 RETURNS sys.oratimestampltz
-AS 'MODULE_PATHNAME','oratimestamptz_mi_interval'
+AS 'MODULE_PATHNAME','oratimestampltz_mi_interval'
 LANGUAGE C
 PARALLEL SAFE
 STRICT
@@ -7775,7 +7818,7 @@ CREATE OPERATOR - (
 /* oratimestampltz - number */
 CREATE FUNCTION sys.oratimestampltz_mi_number(sys.oratimestampltz, sys.number)
 RETURNS sys.oradate
-AS 'MODULE_PATHNAME','oratimestamptz_mi_number'
+AS 'MODULE_PATHNAME','oratimestampltz_mi_number'
 LANGUAGE C
 PARALLEL SAFE
 STRICT
@@ -7793,7 +7836,7 @@ CREATE OPERATOR - (
 /* oratimestampltz + interval year to month */
 CREATE FUNCTION sys.oratimestampltz_pl_yminterval(sys.oratimestampltz, sys.yminterval)
 RETURNS sys.oratimestampltz
-AS 'MODULE_PATHNAME','oratimestamptz_pl_interval'
+AS 'MODULE_PATHNAME','oratimestampltz_pl_interval'
 PARALLEL SAFE
 LANGUAGE C
 STRICT
@@ -7809,7 +7852,7 @@ CREATE OPERATOR + (
 /* oratimestampltz + interval day to second */
 CREATE FUNCTION sys.oratimestampltz_pl_dsinterval(sys.oratimestampltz, sys.dsinterval)
 RETURNS sys.oratimestampltz
-AS 'MODULE_PATHNAME','oratimestamptz_pl_interval'
+AS 'MODULE_PATHNAME','oratimestampltz_pl_interval'
 LANGUAGE C
 PARALLEL SAFE
 STRICT
@@ -7825,7 +7868,7 @@ CREATE OPERATOR + (
 /* oratimestampltz + number */
 CREATE FUNCTION sys.oratimestampltz_pl_number(sys.oratimestampltz, sys.number)
 RETURNS sys.oradate
-AS 'MODULE_PATHNAME','oratimestamptz_pl_number'
+AS 'MODULE_PATHNAME','oratimestampltz_pl_number'
 LANGUAGE C
 PARALLEL SAFE
 STRICT
@@ -7908,7 +7951,7 @@ CREATE OPERATOR + (
 /* interval year to month + oratimestamptz */
 CREATE FUNCTION sys.yminterval_pl_oratimestamptz(sys.yminterval, sys.oratimestamptz)
 RETURNS sys.oratimestamptz
-AS 'MODULE_PATHNAME','interval_pl_oratimestamptz'
+AS 'MODULE_PATHNAME','interval_add_oratimestamptz'
 LANGUAGE C
 PARALLEL SAFE
 STRICT
@@ -7924,7 +7967,7 @@ CREATE OPERATOR + (
 /* interval day to second + oratimestamptz */
 CREATE FUNCTION sys.dsinterval_pl_oratimestamptz(sys.dsinterval, sys.oratimestamptz)
 RETURNS sys.oratimestamptz
-AS 'MODULE_PATHNAME','interval_pl_oratimestamptz'
+AS 'MODULE_PATHNAME','interval_add_oratimestamptz'
 LANGUAGE C
 PARALLEL SAFE
 STRICT
@@ -7940,7 +7983,7 @@ CREATE OPERATOR + (
 /* interval year to month + oratimestampltz */
 CREATE FUNCTION sys.yminterval_pl_oratimestampltz(sys.yminterval, sys.oratimestampltz)
 RETURNS sys.oratimestampltz
-AS 'MODULE_PATHNAME','interval_pl_oratimestamptz'
+AS 'MODULE_PATHNAME','interval_pl_oratimestampltz'
 LANGUAGE C
 PARALLEL SAFE
 STRICT
@@ -7956,7 +7999,7 @@ CREATE OPERATOR + (
 /* interval day to second + oratimestampltz */
 CREATE FUNCTION sys.dsinterval_pl_oratimestampltz(sys.dsinterval, sys.oratimestampltz)
 RETURNS sys.oratimestampltz
-AS 'MODULE_PATHNAME','interval_pl_oratimestamptz'
+AS 'MODULE_PATHNAME','interval_pl_oratimestampltz'
 LANGUAGE C
 PARALLEL SAFE
 STRICT
@@ -8091,7 +8134,7 @@ CREATE OPERATOR + (
 /* number + oratimestampltz */
 CREATE FUNCTION sys.number_pl_oratimestampltz(sys.number, sys.oratimestampltz)
 RETURNS sys.oradate
-AS 'MODULE_PATHNAME','number_pl_oratimestamptz'
+AS 'MODULE_PATHNAME','number_pl_oratimestampltz'
 LANGUAGE C
 PARALLEL SAFE
 STRICT
@@ -10627,32 +10670,49 @@ AS IMPLICIT;
 /* AT TIME ZONE */
 CREATE FUNCTION sys.timezone(text, sys.oratimestamp)
 RETURNS sys.oratimestamptz
-AS 'timestamp_zone'
-LANGUAGE internal
+AS 'MODULE_PATHNAME','oratimestamp_at_zone'
+LANGUAGE C
 PARALLEL SAFE
 STRICT
-IMMUTABLE;
+STABLE;
 
 CREATE FUNCTION sys.timezone(text, sys.oratimestamptz)
-RETURNS sys.oratimestamp
-AS 'timestamptz_zone'
-LANGUAGE internal
+RETURNS sys.oratimestamptz
+AS 'MODULE_PATHNAME','oratimestamptz_at_zone'
+LANGUAGE C
 PARALLEL SAFE
 STRICT
 IMMUTABLE;
 
 CREATE FUNCTION sys.timezone(pg_catalog.interval, sys.oratimestamp)
 RETURNS sys.oratimestamptz
-AS 'timestamp_izone'
-LANGUAGE internal
+AS 'MODULE_PATHNAME','oratimestamp_at_interval'
+LANGUAGE C
+PARALLEL SAFE
+STRICT
+STABLE;
+
+CREATE FUNCTION sys.timezone(pg_catalog.interval, sys.oratimestamptz)
+RETURNS sys.oratimestamptz
+AS 'MODULE_PATHNAME','oratimestamptz_at_interval'
+LANGUAGE C
 PARALLEL SAFE
 STRICT
 IMMUTABLE;
 
-CREATE FUNCTION sys.timezone(pg_catalog.interval, sys.oratimestamptz)
-RETURNS sys.oratimestamp
-AS 'timestamptz_izone'
-LANGUAGE internal
+/* EXTRACT(field FROM value), see transformOraExtract() */
+CREATE FUNCTION sys._extract_timestamptz(text, sys.oratimestamptz)
+RETURNS pg_catalog.numeric
+AS 'MODULE_PATHNAME','ora_extract_timestamptz'
+LANGUAGE C
+PARALLEL SAFE
+STRICT
+IMMUTABLE;
+
+CREATE FUNCTION sys._extract_timezone(text, sys.oratimestamptz)
+RETURNS sys.oravarcharchar
+AS 'MODULE_PATHNAME','ora_extract_timezone'
+LANGUAGE C
 PARALLEL SAFE
 STRICT
 IMMUTABLE;

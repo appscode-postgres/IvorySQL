@@ -106,32 +106,32 @@ SELECT to_char(
 	'YYYY-MM-DD HH24:MI:SS.FF3 TZH:TZM') AS empty_nls_to_timestamp_tz FROM DUAL;
    empty_nls_to_timestamp_tz    
 --------------------------------
- 2003-04-04 22:07:08.123 +00:00
+ 2003-04-05 06:07:08.123 +08:00
 (1 row)
 
 COMMIT;
 SELECT to_timestamp_tz('10-9-2016 14:10:10.123000 +8:30', 'DD-MM-YYYY HH24:MI:SS.FF TZH:TZM') FROM DUAL;
            to_timestamp_tz            
 --------------------------------------
- 09-09-2016 22:40:10.123000000 -07:00
+ 09-10-2016 14:10:10.123000000 +08:30
 (1 row)
 
 SELECT to_timestamp_tz('10-9-2016 14:10:10.123000 +1:00', 'DD-MM-YYYY HH24:MI:SS.FF TZH:TZM') FROM DUAL;
            to_timestamp_tz            
 --------------------------------------
- 09-10-2016 06:10:10.123000000 -07:00
+ 09-10-2016 14:10:10.123000000 +01:00
 (1 row)
 
 SELECT to_timestamp_tz('10-9-2016 14:10:10.123000 -12:00', 'DD-MM-YYYY HH24:MI:SS.FF TZH:TZM') FROM DUAL;
            to_timestamp_tz            
 --------------------------------------
- 09-10-2016 19:10:10.123000000 -07:00
+ 09-10-2016 14:10:10.123000000 -12:00
 (1 row)
 
 SELECT to_timestamp_tz('10-9-2016 14:10:10.123000 -13:00', 'DD-MM-YYYY HH24:MI:SS.FF TZH:TZM') FROM DUAL;
            to_timestamp_tz            
 --------------------------------------
- 09-10-2016 20:10:10.123000000 -07:00
+ 09-10-2016 14:10:10.123000000 -13:00
 (1 row)
 
 /*
@@ -208,19 +208,19 @@ INSERT INTO to_char_tbl VALUES(timestamp'1990-11-22 11:11:11.123456 +06:30');
 SELECT to_char(a) FROM to_char_tbl;
                to_char                
 --------------------------------------
- 11-21-1990 20:41:11.123456000 -08:00
+ 11-22-1990 11:11:11.123456000 +06:30
 (1 row)
 
 SELECT to_char(a, 'DD-MM-YYYY') FROM to_char_tbl;
   to_char   
 ------------
- 21-11-1990
+ 22-11-1990
 (1 row)
 
 SELECT to_char(a, 'DD-MM-YYYY HH24:MI:SS.FF9') FROM to_char_tbl;
             to_char            
 -------------------------------
- 21-11-1990 20:41:11.123456000
+ 22-11-1990 11:11:11.123456000
 (1 row)
 
 SELECT to_char(
@@ -229,7 +229,7 @@ SELECT to_char(
 	'NLS_DATE_LANGUAGE = American') FROM to_char_tbl;
             to_char            
 -------------------------------
- 21-11-1990 20:41:11.123456000
+ 22-11-1990 11:11:11.123456000
 (1 row)
 
 DROP TABLE to_char_tbl;
@@ -667,7 +667,7 @@ drop table datetest;
 SELECT FROM_TZ(TIMESTAMP '2000-03-28 08:00:00', '3:00') FROM DUAL;
                from_tz                
 --------------------------------------
- 03-27-2000 21:00:00.000000000 -08:00
+ 03-28-2000 08:00:00.000000000 +03:00
 (1 row)
 
   
@@ -1661,7 +1661,7 @@ select to_timestamp('-20220314121313222','syyyy/mm/dd hh:mi:ss:ff') from dual;
 select to_timestamp_tz('-2022-08-22 10:13:18. 1516 -08:00','SYYYY/MM/DD HH:MI:SS:ff TZH:TZM') from dual;
            to_timestamp_tz            
 --------------------------------------
- 08-23-2022 01:50:00.151600000 +07:36
+ 08-22-2022 10:13:18.151600000 -08:00
 (1 row)
 
 alter session set NLS_TIMESTAMP_FORMAT='YY-MM-DD HH24.MI.SS.FF';
@@ -1899,7 +1899,7 @@ alter session set NLS_TIMESTAMP_TZ_FORMAT='YYYY-MM-DD HH24.MI.SS.FF';
 select * from tswtz_tb;
              a              
 ----------------------------
- 2022-08-23 20.19.11.110000
+ 2022-08-23 23.19.11.110000
  2022-08-19 11.37.05.000000
  2022-08-19 11.05.37.000000
 (3 rows)

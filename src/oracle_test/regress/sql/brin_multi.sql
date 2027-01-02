@@ -13,7 +13,7 @@ CREATE TABLE brintest_multi (
 	datecol date,
 	timecol time without time zone,
 	timestampcol timestamp without time zone,
-	timestamptzcol timestamp with time zone,
+	timestamptzcol pg_catalog.timestamptz,
 	intervalcol interval,
 	timetzcol time with time zone,
 	numericcol pg_catalog.numeric,
@@ -588,7 +588,7 @@ DROP TABLE brin_test_multi_2;
 RESET enable_seqscan;
 
 -- test overflows during CREATE INDEX with extreme timestamp values
-CREATE TABLE brin_timestamp_test(a TIMESTAMPTZ);
+CREATE TABLE brin_timestamp_test(a pg_catalog.timestamptz);
 
 SET datestyle TO iso;
 

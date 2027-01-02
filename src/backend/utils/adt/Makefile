@@ -88,6 +88,7 @@ OBJS = \
 	ora_nls.o \
 	ora_nls_data.o \
 	ora_nls_file.o \
+	ora_timestamptz.o \
 	ora_number.o \
 	ora_ref.o \
 	ora_sort.o \
