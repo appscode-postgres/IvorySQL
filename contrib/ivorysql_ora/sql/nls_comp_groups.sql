@@ -148,9 +148,8 @@ SELECT COUNT(DISTINCT s) AS n2 FROM regress_group_long;
 SELECT COUNT(*) AS n2 FROM (SELECT DISTINCT UPPER(s) FROM regress_group_long);
 SELECT MAX(n) AS n2 FROM (SELECT COUNT(*) OVER (PARTITION BY s) AS n FROM regress_group_long);
 
--- functions for regular expressions aren't supported, nor is DISTINCT ON
+-- DISTINCT ON and LOBs aren't supported
 ALTER SESSION SET NLS_SORT = BINARY_CI;
-SELECT COUNT(*) FROM regress_group WHERE REGEXP_LIKE(name, 'a');
 SELECT DISTINCT ON (name) name, id FROM regress_group ORDER BY name, id;
 SELECT COUNT(*) FROM regress_group GROUP BY note;
 SELECT COUNT(DISTINCT note) FROM regress_group;

@@ -1886,6 +1886,8 @@ apply_mutator(Node *node, void *context)
 										  result->funcformat, result->funccollid,
 										  result->inputcollid, result->args,
 										  result->location);
+		if ((session_changes & NLS_ORDER) != 0 && !compare->fixed)
+			ora_sort_regexp(result, session_sort);
 		return compare->linguistic ? ora_compare_expr((Node *) result, compare) :
 			(Node *) result;
 	}
