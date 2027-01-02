@@ -6250,6 +6250,8 @@ AfterTriggerSetState(ConstraintsSetStmt *stmt)
 {
 	int			my_level = GetCurrentTransactionNestLevel();
 
+	MyXactFlags |= XACT_FLAGS_OPEN;
+
 	/* If we haven't already done so, initialize our state. */
 	if (afterTriggers.state == NULL)
 		afterTriggers.state = SetConstraintStateCreate(8);

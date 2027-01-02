@@ -998,6 +998,7 @@ begin_remote_xact(ConnCacheEntry *entry)
 		entry->changing_xact_state = true;
 		do_sql_command(entry->conn, sql.data);
 		entry->xact_depth = 1;
+		MyXactFlags |= XACT_FLAGS_OPEN;
 		if (ro)
 		{
 			Assert(!entry->xact_read_only);

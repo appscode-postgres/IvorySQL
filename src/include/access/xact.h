@@ -128,6 +128,12 @@ extern PGDLLIMPORT int MyXactFlags;
 #define XACT_FLAGS_HADAUTONOMOUSXACT			(1U << 4)
 
 /*
+ * XACT_FLAGS_OPEN - set by statements that begin a transaction in Oracle, even if
+ * they have changed nothing, see TransactionIsOpen().
+ */
+#define XACT_FLAGS_OPEN							(1U << 5)
+
+/*
  *	start- and end-of-transaction callbacks for dynamically loaded modules
  */
 typedef enum
@@ -545,6 +551,7 @@ extern bool InStatementLevel(void);
 extern List *SavepointsAfter(int level);
 extern void StatementSetsSavepoint(const char *name, bool in_query);
 extern void StatementRollsBackTo(const char *name);
+extern bool TransactionIsOpen(void);
 extern Size EstimateTransactionStateSpace(void);
 extern void SerializeTransactionState(Size maxsize, char *start_address);
 extern void StartParallelWorkerTransaction(char *tstatespace);

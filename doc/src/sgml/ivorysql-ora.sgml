@@ -2822,6 +2822,66 @@ COMMIT;                               -- there are two rows
   </sect3>
  </sect2>
 
+ <sect2 id="ivorysql-ora-report-transaction">
+  <title>Is a Transaction Open?</title>
+
+  <indexterm>
+   <primary><varname>ivorysql.report_transaction</varname> configuration parameter</primary>
+  </indexterm>
+
+  <para>
+   Drivers for <productname>Oracle</productname> can tell a program whether its
+   session has a transaction that needs a <command>COMMIT</command> or
+   <command>ROLLBACK</command>, and connection pools use this.  The status in the
+   protocol of <productname>PostgreSQL</productname> only says whether there is a
+   transaction block.  This can be there although nothing was done in it, or although
+   a routine has committed all.
+  </para>
+
+  <para>
+   With <varname>ivorysql.report_transaction</varname> = <literal>on</literal>, the
+   server reports the parameter status <literal>ivorysql.transaction_open</literal> to
+   the client, as it does for some configuration parameters: before
+   <literal>ReadyForQuery</literal>, the first time and whenever the value has changed.
+   It is <literal>on</literal> in a transaction block after:
+   <itemizedlist>
+    <listitem>
+     <para>
+      a statement that changes something, or <command>SELECT ... FOR
+      UPDATE</command>, even if it found no row
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      <command>SAVEPOINT</command>, <command>LOCK TABLE</command>, <command>SET
+      TRANSACTION</command> and <command>SET CONSTRAINTS</command>
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      a query, if the isolation level is not <literal>READ COMMITTED</literal>, or if
+      it uses a table of another server with <xref linkend="postgres-fdw"/>
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      an error that has ended the transaction, until <command>ROLLBACK</command>
+     </para>
+    </listitem>
+   </itemizedlist>
+   It is <literal>off</literal> without a transaction block, after other queries, and
+   after a <command>COMMIT</command> or <command>ROLLBACK</command>, also by a routine.
+   Autonomous transactions don't count.  The value can be <literal>on</literal> without
+   need, for example if <literal>NEXTVAL</literal> was used, or if all changes were
+   undone after errors.
+  </para>
+
+  <para>
+   The default is <literal>off</literal>.  Any user can set the parameter, and it works
+   in both modes.
+  </para>
+ </sect2>
+
  <sect2 id="ivorysql-ora-names">
   <title>Names with <literal>#</literal></title>
 

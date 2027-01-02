@@ -224,7 +224,10 @@ standard_ExecutorStart(QueryDesc *queryDesc, int eflags)
 			 */
 			if (queryDesc->plannedstmt->rowMarks != NIL ||
 				queryDesc->plannedstmt->hasModifyingCTE)
+			{
 				estate->es_output_cid = GetCurrentCommandId(true);
+				MyXactFlags |= XACT_FLAGS_OPEN;
+			}
 
 			/*
 			 * A SELECT without modifying CTEs can't possibly queue triggers,
@@ -241,6 +244,7 @@ standard_ExecutorStart(QueryDesc *queryDesc, int eflags)
 		case CMD_UPDATE:
 		case CMD_MERGE:
 			estate->es_output_cid = GetCurrentCommandId(true);
+			MyXactFlags |= XACT_FLAGS_OPEN;
 			break;
 
 		default:

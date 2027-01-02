@@ -1677,6 +1677,14 @@
   boot_val => 'false',
 },
 
+{ name => 'ivorysql.report_transaction', type => 'bool', context => 'PGC_USERSET', group => 'CLIENT_CONN_STATEMENT',
+  short_desc => 'Reports to the client whether the transaction has something to commit or roll back.',
+  long_desc => 'The client gets the parameter status "ivorysql.transaction_open" whenever it changes.',
+  flags => 'GUC_NOT_IN_SAMPLE',
+  variable => 'ora_report_transaction',
+  boot_val => 'false',
+},
+
 { name => 'ivorysql.rowid_seq_cache', type => 'int', context => 'PGC_USERSET', group => 'DEVELOPER_OPTIONS',
   short_desc => 'Sets rowid Sequence cache number.',
   long_desc => 'Sets the number of cached sequence values for rowid generation.',

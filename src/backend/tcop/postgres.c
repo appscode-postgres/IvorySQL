@@ -169,6 +169,10 @@ static bool DoingCommandRead = false;
 static bool doing_extended_query_message = false;
 static bool ignore_till_sync = false;
 
+/* ivorysql.report_transaction, and has the client got a value? */
+bool		ora_report_transaction = false;
+static bool transaction_reported = false;
+
 /*
  * If an unnamed prepared statement exists, it's stored here.
  * We keep it separate from the hashtable kept by commands/prepare.c
@@ -4569,6 +4573,36 @@ PostgresSingleUserMain(int argc, char *argv[],
 }
 
 
+/*
+ * ivorysql.report_transaction
+ *
+ * Report ivorysql.transaction_open like a configuration parameter, when it has
+ * changed.  It isn't one, because all clients would get its first value.
+ */
+static void
+report_transaction(void)
+{
+	static bool reported_value;
+	bool		is_open;
+	StringInfoData buf;
+
+	if (!ora_report_transaction || whereToSendOutput != DestRemote)
+	{
+		transaction_reported = false;
+		return;
+	}
+	is_open = TransactionIsOpen();
+	if (transaction_reported && is_open == reported_value)
+		return;
+
+	pq_beginmessage(&buf, PqMsg_ParameterStatus);
+	pq_sendstring(&buf, "ivorysql.transaction_open");
+	pq_sendstring(&buf, is_open ? "on" : "off");
+	pq_endmessage(&buf);
+	transaction_reported = true;
+	reported_value = is_open;
+}
+
 /* ----------------------------------------------------------------
  * PostgresMain
  *	   postgres main loop -- all backends, interactive or otherwise loop here
@@ -5062,6 +5096,8 @@ PostgresMain(const char *dbname, const char *username)
 
 			/* Report any recently-changed GUC options */
 			ReportChangedGUCOptions();
+			if (ora_report_transaction || transaction_reported)
+				report_transaction();
 
 			/*
 			 * The first time this backend is ready for query, log the
