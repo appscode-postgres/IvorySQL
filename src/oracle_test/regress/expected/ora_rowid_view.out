@@ -167,6 +167,195 @@ SELECT id, (SELECT count(*) FROM t x WHERE x.rowid = vt.rowid) n FROM vt ORDER B
   4 | 1
 (2 rows)
 
+-- sorted by columns that the view or subquery doesn't have
+CREATE VIEW vo AS SELECT id, v FROM t ORDER BY g, v COLLATE "C" DESC;
+CREATE VIEW voo AS SELECT v, id FROM vo ORDER BY id + 1 DESC, v || 'x';
+CREATE VIEW vf AS SELECT id FROM t ORDER BY g DESC, v FETCH FIRST 4 ROWS ONLY;
+CREATE VIEW vw AS SELECT id, row_number() OVER (PARTITION BY g ORDER BY v DESC) AS n FROM t ORDER BY g, v;
+SELECT vo.id, vo.rowid = t.rowid AS same FROM vo, t WHERE t.id = vo.id AND vo.id < 4 ORDER BY 1;
+ id | same 
+----+------
+  1 | t
+  2 | t
+  3 | t
+(3 rows)
+
+SELECT voo.id, voo.rowid = t.rowid AS same FROM voo, t WHERE t.id = voo.id AND voo.id < 4 ORDER BY 1;
+ id | same 
+----+------
+  1 | t
+  2 | t
+  3 | t
+(3 rows)
+
+SELECT x.v, x.rowid = t.rowid AS same FROM (SELECT v, id FROM t ORDER BY g DESC, id + 1) x, t
+  WHERE t.id = x.id AND x.id < 4 ORDER BY t.id;
+ v  | same 
+----+------
+ v1 | t
+ v2 | t
+ v3 | t
+(3 rows)
+
+SELECT x.*, rowid IS NOT NULL AS has FROM (SELECT v FROM t ORDER BY g, id) x;
+ v  | has 
+----+-----
+ v3 | t
+ v6 | t
+ v9 | t
+ v1 | t
+ v4 | t
+ v7 | t
+ v2 | t
+ v5 | t
+ v8 | t
+(9 rows)
+
+SELECT x, x.rowid IS NOT NULL AS has FROM voo x WHERE id < 3;
+   x    | has 
+--------+-----
+ (v2,2) | t
+ (v1,1) | t
+(2 rows)
+
+SELECT v FROM (SELECT v FROM t ORDER BY g, id) ORDER BY rowid DESC FETCH FIRST 2 ROWS ONLY;
+ v  
+----
+ v9
+ v8
+(2 rows)
+
+SELECT count(*), count(DISTINCT rowid) FROM (SELECT v FROM vo ORDER BY id);
+ count | count 
+-------+-------
+     9 |     9
+(1 row)
+
+SELECT id FROM vf WHERE rowid IN (SELECT rowid FROM t) ORDER BY id;
+ id 
+----
+  1
+  2
+  5
+  8
+(4 rows)
+
+SELECT id FROM vf WHERE rowid = (SELECT rowid FROM t WHERE id = 1);
+ id 
+----
+  1
+(1 row)
+
+WITH w AS (SELECT id, v FROM vo) SELECT x.id, x.rowid = t.rowid AS same
+  FROM (SELECT id FROM vo ORDER BY v) x JOIN w ON w.id = x.id JOIN t ON t.id = x.id WHERE x.id < 3 ORDER BY 1;
+ id | same 
+----+------
+  1 | t
+  2 | t
+(2 rows)
+
+SELECT rowid IS NOT NULL FROM (SELECT v FROM vo ORDER BY id) WHERE v = 'v1'
+  UNION ALL SELECT rowid IS NOT NULL FROM (SELECT v FROM t ORDER BY g) WHERE v = 'v2';
+ ?column? 
+----------
+ t
+ t
+(2 rows)
+
+SELECT g, max(r) IS NOT NULL AS has FROM (SELECT g, x.rowid AS r FROM (SELECT g FROM t ORDER BY id) x) GROUP BY g ORDER BY g;
+ g | has 
+---+-----
+ 0 | t
+ 1 | t
+ 2 | t
+(3 rows)
+
+-- window functions: a condition on the ROWID doesn't change what they count
+SELECT id, n FROM vw WHERE rowid = (SELECT rowid FROM t WHERE id = 1);
+ id | n 
+----+---
+  1 | 3
+(1 row)
+
+SELECT x.id, x.n FROM (SELECT id, row_number() OVER (ORDER BY g, id) AS n FROM t ORDER BY g, id) x
+  WHERE x.rowid = (SELECT rowid FROM t WHERE id = 4);
+ id | n 
+----+---
+  4 | 5
+(1 row)
+
+SELECT x.id, x.n FROM (SELECT id, count(*) OVER (PARTITION BY g) AS n FROM t) x
+  WHERE x.rowid = (SELECT rowid FROM t WHERE id = 4);
+ id | n 
+----+---
+  4 | 3
+(1 row)
+
+-- row locks, changes and cursors
+SELECT x.id FROM (SELECT id FROM t ORDER BY g, v) x WHERE x.rowid = (SELECT rowid FROM t WHERE id = 2) FOR UPDATE;
+ id 
+----
+  2
+(1 row)
+
+SELECT vo.id FROM vo, p WHERE p.id = vo.id AND vo.rowid = (SELECT rowid FROM t WHERE id = 2) FOR UPDATE OF vo;
+ id 
+----
+  2
+(1 row)
+
+SELECT vo.id FROM vo, p WHERE p.id = vo.id AND vo.rowid = (SELECT rowid FROM t WHERE id = 2) FOR UPDATE OF p;
+ id 
+----
+  2
+(1 row)
+
+UPDATE t SET v = 'o' WHERE rowid IN (SELECT rowid FROM vo WHERE id = 1) RETURNING id, v;
+ id | v 
+----+---
+  1 | o
+(1 row)
+
+UPDATE vo SET v = 'vo' WHERE rowid = (SELECT rowid FROM voo WHERE id = 1) RETURNING id, v;
+ id | v  
+----+----
+  1 | vo
+(1 row)
+
+UPDATE (SELECT id, v FROM t ORDER BY g, v) SET v = 'v1' WHERE rowid = (SELECT rowid FROM t WHERE id = 1);
+DELETE FROM (SELECT v FROM p ORDER BY id) WHERE rowid = (SELECT rowid FROM p WHERE id = 9);
+DECLARE
+  CURSOR c IS SELECT id FROM (SELECT id FROM t ORDER BY g, v) x WHERE x.rowid IS NOT NULL AND id < 3 FOR UPDATE;
+  CURSOR d IS SELECT x.rowid AS r, x.v FROM (SELECT v FROM t ORDER BY id DESC) x;
+  n int := 0;
+BEGIN
+  FOR x IN c LOOP UPDATE t SET v = 'c' || id WHERE CURRENT OF c; END LOOP;
+  FOR x IN d LOOP UPDATE t SET v = 'v' || id WHERE rowid = x.r AND v LIKE 'c%'; n := n + SQL%ROWCOUNT; END LOOP;
+  RAISE NOTICE '% rows', n;
+END;
+/
+NOTICE:  2 rows
+SELECT id, v FROM t WHERE id < 4 ORDER BY id;
+ id | v  
+----+----
+  1 | v1
+  2 | v2
+  3 | v3
+(3 rows)
+
+EXPLAIN (COSTS OFF, VERBOSE) SELECT v, rowid FROM (SELECT v FROM t ORDER BY g, id);
+                      QUERY PLAN                      
+------------------------------------------------------
+ Subquery Scan on unnamed_subquery
+   Output: unnamed_subquery.v, unnamed_subquery.rowid
+   ->  Sort
+         Output: t.v, t.rowid, t.g, t.id
+         Sort Key: t.g, t.id
+         ->  Seq Scan on rowid_view.t
+               Output: t.v, t.rowid, t.g, t.id
+(7 rows)
+
+DROP VIEW vw, vf, voo, vo;
 -- changes
 UPDATE vt SET v = 'new' WHERE rowid = (SELECT rowid FROM vt WHERE id = 3) RETURNING id, v, rowid = (SELECT rowid FROM t WHERE id = 3) AS same;
  id |  v  | same 

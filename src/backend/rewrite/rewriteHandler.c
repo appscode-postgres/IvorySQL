@@ -2484,7 +2484,9 @@ get_query_rowid(const char *name, Query *query)
 /*
  * If the query uses the ROWID of a view or subquery, add a column for it there.
  * It's a junk column, so it's not in whole-row references.  The caller has to
- * add its name to those of the range table entry if this returns true.
+ * add its name to those of the range table entry if this returns true.  So it
+ * has to be the first of the junk columns, such as those of ORDER BY, because
+ * these have no names there.
  */
 static bool
 add_rowid_to_subquery(Query *parsetree, int rt_index, const char *name,
@@ -2495,11 +2497,13 @@ add_rowid_to_subquery(Query *parsetree, int rt_index, const char *name,
 	if (!query_uses_rowid(parsetree, rt_index, 0))
 		return false;
 
-	attno = list_length(subquery->targetList) + 1;
+	attno = ExecCleanTargetListLength(subquery->targetList) + 1;
 	subquery->targetList =
-		lappend(subquery->targetList,
-				makeTargetEntry((Expr *) get_query_rowid(name, subquery),
-								attno, pstrdup("rowid"), true));
+		list_insert_nth(subquery->targetList, attno - 1,
+						makeTargetEntry((Expr *) get_query_rowid(name, subquery),
+										attno, pstrdup("rowid"), true));
+	for (int i = attno; i < list_length(subquery->targetList); i++)
+		list_nth_node(TargetEntry, subquery->targetList, i)->resno = i + 1;
 	(void) query_uses_rowid(parsetree, rt_index, attno);
 	return true;
 }

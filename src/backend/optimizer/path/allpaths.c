@@ -43,6 +43,7 @@
 #include "optimizer/prep.h"
 #include "optimizer/tlist.h"
 #include "parser/parse_clause.h"
+#include "parser/parse_ora_rowid.h"
 #include "parser/parsetree.h"
 #include "partitioning/partbounds.h"
 #include "port/pg_bitutils.h"
@@ -4365,8 +4366,9 @@ check_output_expressions(Query *subquery, pushdown_safety_info *safetyInfo)
 	{
 		TargetEntry *tle = (TargetEntry *) lfirst(lc);
 
-		if (tle->resjunk)
-			continue;			/* ignore resjunk columns */
+		/* ignore resjunk columns, except for the ROWID of a view or subquery */
+		if (tle->resjunk && !IsQueryRowIdEntry(tle))
+			continue;
 
 		/* Functions returning sets are unsafe (point 1) */
 		if (subquery->hasTargetSRFs &&

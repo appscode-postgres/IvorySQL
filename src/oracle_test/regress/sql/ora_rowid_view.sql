@@ -52,6 +52,53 @@ RESET enable_seqscan;
 SELECT t.id, vt.rowid IS NULL AS null FROM t LEFT JOIN vt ON vt.id = t.id ORDER BY 1 FETCH FIRST 4 ROWS ONLY;
 SELECT id FROM t WHERE EXISTS (SELECT 1 FROM vt WHERE vt.rowid = t.rowid) ORDER BY 1;
 SELECT id, (SELECT count(*) FROM t x WHERE x.rowid = vt.rowid) n FROM vt ORDER BY 1 FETCH FIRST 2 ROWS ONLY;
+-- sorted by columns that the view or subquery doesn't have
+CREATE VIEW vo AS SELECT id, v FROM t ORDER BY g, v COLLATE "C" DESC;
+CREATE VIEW voo AS SELECT v, id FROM vo ORDER BY id + 1 DESC, v || 'x';
+CREATE VIEW vf AS SELECT id FROM t ORDER BY g DESC, v FETCH FIRST 4 ROWS ONLY;
+CREATE VIEW vw AS SELECT id, row_number() OVER (PARTITION BY g ORDER BY v DESC) AS n FROM t ORDER BY g, v;
+SELECT vo.id, vo.rowid = t.rowid AS same FROM vo, t WHERE t.id = vo.id AND vo.id < 4 ORDER BY 1;
+SELECT voo.id, voo.rowid = t.rowid AS same FROM voo, t WHERE t.id = voo.id AND voo.id < 4 ORDER BY 1;
+SELECT x.v, x.rowid = t.rowid AS same FROM (SELECT v, id FROM t ORDER BY g DESC, id + 1) x, t
+  WHERE t.id = x.id AND x.id < 4 ORDER BY t.id;
+SELECT x.*, rowid IS NOT NULL AS has FROM (SELECT v FROM t ORDER BY g, id) x;
+SELECT x, x.rowid IS NOT NULL AS has FROM voo x WHERE id < 3;
+SELECT v FROM (SELECT v FROM t ORDER BY g, id) ORDER BY rowid DESC FETCH FIRST 2 ROWS ONLY;
+SELECT count(*), count(DISTINCT rowid) FROM (SELECT v FROM vo ORDER BY id);
+SELECT id FROM vf WHERE rowid IN (SELECT rowid FROM t) ORDER BY id;
+SELECT id FROM vf WHERE rowid = (SELECT rowid FROM t WHERE id = 1);
+WITH w AS (SELECT id, v FROM vo) SELECT x.id, x.rowid = t.rowid AS same
+  FROM (SELECT id FROM vo ORDER BY v) x JOIN w ON w.id = x.id JOIN t ON t.id = x.id WHERE x.id < 3 ORDER BY 1;
+SELECT rowid IS NOT NULL FROM (SELECT v FROM vo ORDER BY id) WHERE v = 'v1'
+  UNION ALL SELECT rowid IS NOT NULL FROM (SELECT v FROM t ORDER BY g) WHERE v = 'v2';
+SELECT g, max(r) IS NOT NULL AS has FROM (SELECT g, x.rowid AS r FROM (SELECT g FROM t ORDER BY id) x) GROUP BY g ORDER BY g;
+-- window functions: a condition on the ROWID doesn't change what they count
+SELECT id, n FROM vw WHERE rowid = (SELECT rowid FROM t WHERE id = 1);
+SELECT x.id, x.n FROM (SELECT id, row_number() OVER (ORDER BY g, id) AS n FROM t ORDER BY g, id) x
+  WHERE x.rowid = (SELECT rowid FROM t WHERE id = 4);
+SELECT x.id, x.n FROM (SELECT id, count(*) OVER (PARTITION BY g) AS n FROM t) x
+  WHERE x.rowid = (SELECT rowid FROM t WHERE id = 4);
+-- row locks, changes and cursors
+SELECT x.id FROM (SELECT id FROM t ORDER BY g, v) x WHERE x.rowid = (SELECT rowid FROM t WHERE id = 2) FOR UPDATE;
+SELECT vo.id FROM vo, p WHERE p.id = vo.id AND vo.rowid = (SELECT rowid FROM t WHERE id = 2) FOR UPDATE OF vo;
+SELECT vo.id FROM vo, p WHERE p.id = vo.id AND vo.rowid = (SELECT rowid FROM t WHERE id = 2) FOR UPDATE OF p;
+UPDATE t SET v = 'o' WHERE rowid IN (SELECT rowid FROM vo WHERE id = 1) RETURNING id, v;
+UPDATE vo SET v = 'vo' WHERE rowid = (SELECT rowid FROM voo WHERE id = 1) RETURNING id, v;
+UPDATE (SELECT id, v FROM t ORDER BY g, v) SET v = 'v1' WHERE rowid = (SELECT rowid FROM t WHERE id = 1);
+DELETE FROM (SELECT v FROM p ORDER BY id) WHERE rowid = (SELECT rowid FROM p WHERE id = 9);
+DECLARE
+  CURSOR c IS SELECT id FROM (SELECT id FROM t ORDER BY g, v) x WHERE x.rowid IS NOT NULL AND id < 3 FOR UPDATE;
+  CURSOR d IS SELECT x.rowid AS r, x.v FROM (SELECT v FROM t ORDER BY id DESC) x;
+  n int := 0;
+BEGIN
+  FOR x IN c LOOP UPDATE t SET v = 'c' || id WHERE CURRENT OF c; END LOOP;
+  FOR x IN d LOOP UPDATE t SET v = 'v' || id WHERE rowid = x.r AND v LIKE 'c%'; n := n + SQL%ROWCOUNT; END LOOP;
+  RAISE NOTICE '% rows', n;
+END;
+/
+SELECT id, v FROM t WHERE id < 4 ORDER BY id;
+EXPLAIN (COSTS OFF, VERBOSE) SELECT v, rowid FROM (SELECT v FROM t ORDER BY g, id);
+DROP VIEW vw, vf, voo, vo;
 -- changes
 UPDATE vt SET v = 'new' WHERE rowid = (SELECT rowid FROM vt WHERE id = 3) RETURNING id, v, rowid = (SELECT rowid FROM t WHERE id = 3) AS same;
 UPDATE vv SET v = 'vv' WHERE rowid = (SELECT rowid FROM t WHERE id = 4) RETURNING *;
