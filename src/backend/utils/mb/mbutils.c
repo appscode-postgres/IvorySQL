@@ -38,8 +38,10 @@
 #include "catalog/namespace.h"
 #include "mb/pg_wchar.h"
 #include "utils/fmgrprotos.h"
+#include "utils/guc.h"
 #include "utils/memdebug.h"
 #include "utils/memutils.h"
+#include "utils/ora_compatible.h"
 #include "utils/relcache.h"
 #include "varatt.h"
 
@@ -75,6 +77,9 @@ static FmgrInfo *ToClientConvProc = NULL;
  * or if we lack a conversion function for this.
  */
 static FmgrInfo *Utf8ToServerConvProc = NULL;
+
+/* The other way round, for the letters in names in Oracle mode */
+static FmgrInfo *ServerToUtf8ConvProc = NULL;
 
 /*
  * These variables track the currently-selected encodings.
@@ -335,6 +340,24 @@ InitializeClientEncoding(void)
 						  TopMemoryContext);
 			/* Set Utf8ToServerConvProc only after data is fully valid */
 			Utf8ToServerConvProc = finfo;
+		}
+
+		if (database_mode == DB_ORACLE)
+		{
+			Oid			server_to_utf8_proc;
+
+			server_to_utf8_proc =
+				FindDefaultConversionProc(current_server_encoding, PG_UTF8);
+			if (OidIsValid(server_to_utf8_proc))
+			{
+				FmgrInfo   *finfo;
+
+				finfo = (FmgrInfo *) MemoryContextAlloc(TopMemoryContext,
+														sizeof(FmgrInfo));
+				fmgr_info_cxt(server_to_utf8_proc, finfo,
+							  TopMemoryContext);
+				ServerToUtf8ConvProc = finfo;
+			}
 		}
 	}
 }
@@ -1024,6 +1047,32 @@ pg_unicode_to_server_noerror(char32_t c, unsigned char *s)
 
 	/* Conversion was successful iff it consumed the whole input */
 	return (converted_len == c_as_utf8_len);
+}
+
+/*
+ * The Unicode code point of a character of len bytes in the server encoding, or 0
+ * if there is none.  Like pg_unicode_to_server, this needs no catalogs, so that
+ * the scanner can use it in a transaction that has failed.
+ */
+char32_t
+pg_server_to_unicode(const char *s, int len)
+{
+	unsigned char utf8[MAX_MULTIBYTE_CHAR_LEN * MAX_CONVERSION_GROWTH + 1];
+
+	if (GetDatabaseEncoding() == PG_UTF8)
+		return pg_utf8_islegal((const unsigned char *) s, len) ?
+			utf8_to_unicode((const unsigned char *) s) : 0;
+	if (ServerToUtf8ConvProc == NULL ||
+		DatumGetInt32(FunctionCall6(ServerToUtf8ConvProc,
+									Int32GetDatum(GetDatabaseEncoding()),
+									Int32GetDatum(PG_UTF8),
+									CStringGetDatum(s),
+									CStringGetDatum((char *) utf8),
+									Int32GetDatum(len),
+									BoolGetDatum(true))) != len ||
+		utf8[0] == '\0' || utf8[pg_utf_mblen(utf8)] != '\0')
+		return 0;
+	return utf8_to_unicode(utf8);
 }
 
 

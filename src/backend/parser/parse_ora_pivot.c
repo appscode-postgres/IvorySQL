@@ -61,8 +61,8 @@ oracle_form(const char *name)
 
 	if (enable_case_switch && identifier_case_switch == INTERCHANGE)
 		return identifier_case_transform(name, len);
-	if (is_all_lower(name, len))
-		return upper_character(name, len);
+	if (identifier_is_lower(name, len))
+		return upcase_identifier(name, len, false, false);
 	return pstrdup(name);
 }
 
@@ -79,7 +79,7 @@ internal_form(const char *name, bool needs_quotes)
 
 	if (enable_case_switch && identifier_case_switch == INTERCHANGE)
 		result = identifier_case_transform(name, len);
-	else if (is_all_upper(name, len) &&
+	else if (identifier_is_upper(name, len) &&
 			 (!needs_quotes ||
 			  (enable_case_switch && identifier_case_switch == LOWERCASE)))
 		result = downcase_identifier(name, len, true, true);

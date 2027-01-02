@@ -8,6 +8,7 @@ pg_upgrade_sources = files(
   'exec.c',
   'file.c',
   'function.c',
+  'identifier_names.c',
   'info.c',
   'multixact_read_v18.c',
   'multixact_rewrite.c',
@@ -91,6 +92,7 @@ tests += {
       't/oracle/003_initdb_oids.pl',
       't/oracle/004_old_version.pl',
       't/oracle/005_nls_file.pl',
+      't/oracle/006_identifier_names.pl',
     ],
   },
 }
