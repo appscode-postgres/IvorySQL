@@ -272,6 +272,22 @@ BEGIN FETCH pcur.c INTO v; RAISE NOTICE '%', v; COMMIT; FETCH pcur.c INTO v; RAI
 DECLARE v int;
 BEGIN SAVEPOINT s; OPEN pcur.c; ROLLBACK TO s; COMMIT; FETCH pcur.c INTO v; RAISE NOTICE '%', v; CLOSE pcur.c; END;
 /
+-- A dynamic CALL fails after a savepoint was set in it
+CREATE PROCEDURE dyn(s text) IS BEGIN EXECUTE IMMEDIATE s; END;
+/
+CREATE PROCEDURE sets(w int) AUTHID CURRENT_USER IS v int := w; BEGIN SAVEPOINT b; v := v + 1; RAISE ZERO_DIVIDE; END;
+/
+DECLARE v int := 1;
+BEGIN
+  FOR i IN 1 .. 2 LOOP
+    BEGIN
+      EXECUTE IMMEDIATE 'CALL dyn(''DECLARE v int := 1; BEGIN sets(v); END;'')';
+    EXCEPTION WHEN ZERO_DIVIDE THEN v := v + 1;
+    END;
+  END LOOP;
+  RAISE NOTICE '%', v;
+END;
+/
 DROP PACKAGE pcur;
 SET client_min_messages = warning;
 DROP SCHEMA svp, o CASCADE;
