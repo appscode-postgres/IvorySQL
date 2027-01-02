@@ -22746,7 +22746,7 @@ ComputePartitionAttrs(ParseState *pstate, Relation rel, List *partParams, AttrNu
 				 * as long as there is no change in the partition boundary
 				 * structure.
 				 */
-				if (contain_mutable_functions(expr))
+				if (contain_mutable_functions_for_ddl(expr))
 					ereport(ERROR,
 							(errcode(ERRCODE_INVALID_OBJECT_DEFINITION),
 							 errmsg("functions in partition key expression must be marked IMMUTABLE")));

@@ -2041,6 +2041,21 @@ get_subproc_collection_type(void *parent_func, int fno)
 }
 
 /*
+ * Is a function of a package declared as DETERMINISTIC?
+ */
+bool
+subproc_is_deterministic(FuncExpr *fexpr)
+{
+	if (!FUNC_EXPR_FROM_PACKAGE(fexpr->function_from))
+		return false;
+
+	plisql_internel_funcs_init();
+	set_pkginfo_from_funcexpr(fexpr);
+
+	return plisql_internal_funcs.subproc_is_deterministic(fexpr);
+}
+
+/*
  * get subproc arginfo
  */
 int
