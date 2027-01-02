@@ -69,9 +69,11 @@ foreach my $weight (sort { $a <=> $b } keys %secondary)
 	$number += OWN_ACCENTS if $weight == 0x20;
 }
 die "too many secondary weights\n" if $number > 255;
+my $max_elements = 2;
 foreach my $list (values %elements)
 {
 	$_->[2] = $secondary{ $_->[2] } foreach @$list;
+	$max_elements = @$list if @$list > $max_elements;
 }
 
 # The rules
@@ -88,7 +90,7 @@ while (my $line = <$fh>)
 	{
 		push @sorts, { number => shift @args, names => [@args], rules => [] };
 	}
-	elsif ($word =~ /^(punctuation|accents|case)$/)
+	elsif ($word =~ /^(punctuation|accents|case|ideographs|kana)$/)
 	{
 		$sorts[-1]{$word} = $args[0];
 	}
@@ -316,6 +318,7 @@ print <<'EOF';
 
 /* Lists of collation elements */
 EOF
+printf "#define MAX_CHAR_ELEMENTS %d\n\n", $max_elements;
 print "static const uint32 uca_elements[] = {\n";
 while (my @line = splice @pool, 0, 6)
 {
@@ -331,8 +334,9 @@ print $changes_text;
 print "\n/* By their numbers */\nstatic const UcaTable uca_tables[] = {\n";
 foreach my $sort (@sorts)
 {
-	printf "\t[%d - FIRST_UCA_SORT] = {true, %s, %s, %s, %s},\n", $sort->{number}, $sort->{changes},
-	  map { $_ ? 'true' : 'false' } $sort->{punctuation} eq 'trimmed',
-	  defined $sort->{accents}, defined $sort->{case};
+	printf "\t[%d - FIRST_UCA_SORT] = {true, %s, %s, %s, %s, %s, %s},\n", $sort->{number}, $sort->{changes},
+	  (map { $_ ? 'true' : 'false' } $sort->{punctuation} eq 'trimmed',
+	  defined $sort->{accents}, defined $sort->{case}, defined $sort->{kana}),
+	  'HAN_' . uc($sort->{ideographs} // 'unicode');
 }
 print "};\n";

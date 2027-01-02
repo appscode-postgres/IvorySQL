@@ -1802,10 +1802,10 @@ BEGIN
     END LOOP;
   END LOOP;
   -- the multilingual ones
-  FOR i IN 100 .. 115 LOOP
-    CONTINUE WHEN i BETWEEN 106 AND 109;
+  FOR i IN 100 .. 136 LOOP
+    CONTINUE WHEN i BETWEEN 106 AND 109 OR i BETWEEN 116 AND 119 OR i BETWEEN 127 AND 129;
     FOR variant IN 0 .. 11 LOOP
-      EXIT WHEN i < 110 AND variant > 2;
+      EXIT WHEN (i < 110 OR i BETWEEN 120 AND 126) AND variant > 2;
       EXECUTE pg_catalog.format('CREATE COLLATION sys._ora_sort_%s (provider = builtin, locale = ''C'')', i + variant * 4096);
     END LOOP;
   END LOOP;

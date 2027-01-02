@@ -955,10 +955,93 @@ ALTER SESSION SET NLS_SORT = BINARY;
   </para>
 
   <para>
-   The other multilingual sorts, such as <literal>JAPANESE_M</literal>,
-   <literal>KOREAN_M</literal> and <literal>SCHINESE_PINYIN_M</literal>, aren't
-   supported, as they need an order of ideographs, nor are orders by the code of
-   another character set, such as <literal>EBCDIC</literal>.  They raise an error.
+   Some multilingual sorts have an order of ideographs.  It is that of the
+   <acronym>CLDR</acronym>, version 49.1:
+  </para>
+
+  <table id="ivorysql-ora-nls-ideographs">
+   <title>Sorts with an Order of Ideographs</title>
+   <tgroup cols="3">
+    <thead>
+     <row>
+      <entry>Sort</entry>
+      <entry>Unicode Collation Algorithm</entry>
+      <entry>Order</entry>
+     </row>
+    </thead>
+    <tbody>
+     <row>
+      <entry><literal>JAPANESE_M</literal></entry>
+      <entry><literal>UCA1210_JAPANESE</literal></entry>
+      <entry>The 6355 characters of JIS X 0208 in their order there, which is
+      the collation <literal>standard</literal> for Japanese of the
+      <acronym>CLDR</acronym></entry>
+     </row>
+     <row>
+      <entry><literal>KOREAN_M</literal></entry>
+      <entry><literal>UCA1210_KOREAN</literal></entry>
+      <entry>7476 characters by their Korean reading, the collation
+      <literal>standard</literal> for Korean. All of them come after Hangul, as
+      <productname>Oracle</productname> documents it, and not after the
+      syllable of their reading as in the <acronym>CLDR</acronym></entry>
+     </row>
+     <row>
+      <entry><literal>SCHINESE_PINYIN_M</literal></entry>
+      <entry><literal>UCA1210_SCHINESE</literal></entry>
+      <entry>44567 characters by their Pinyin reading, the collation
+      <literal>pinyin</literal> for Chinese. Each character has one place, also
+      if it has several readings</entry>
+     </row>
+     <row>
+      <entry><literal>SCHINESE_RADICAL_M</literal>,
+      <literal>TCHINESE_RADICAL_M</literal></entry>
+      <entry><literal>UCA1210_SCHINESE1</literal>,
+      <literal>UCA1210_TCHINESE1</literal></entry>
+      <entry>101997 characters by their radical and then by the number of other
+      strokes, the order of the root collation</entry>
+     </row>
+     <row>
+      <entry><literal>SCHINESE_STROKE_M</literal>,
+      <literal>TCHINESE_STROKE_M</literal></entry>
+      <entry><literal>UCA1210_SCHINESE2</literal>,
+      <literal>UCA1210_TCHINESE</literal></entry>
+      <entry>101997 characters by their number of strokes and then by their
+      radical, the collation <literal>stroke</literal> for Chinese</entry>
+     </row>
+    </tbody>
+   </tgroup>
+  </table>
+
+  <para>
+   The second column also exists with <literal>UCA0700</literal> and
+   <literal>UCA0620</literal>.  <productname>Oracle</productname> describes its
+   orders in the same way, but doesn't publish them, so a text can come in another
+   place than in <productname>Oracle</productname> where they differ: for example
+   characters with several readings, or those whose strokes can be counted in two
+   ways.  Ideographs come after the letters of all alphabets.  Those that
+   an order doesn't have follow the others, ordered by their radicals.  In the
+   other multilingual sorts, ideographs have the order of their codes.
+  </para>
+
+  <para>
+   In <literal>JAPANESE_M</literal> and <literal>UCA1210_JAPANESE</literal>, a
+   length mark counts like the vowel before it, and an iteration mark like the
+   letter before it.  If strings don't differ in anything else, length marks come
+   first, then small letters, iteration marks and large letters, and after that
+   Hiragana comes before Katakana, and wide before narrow letters.  With
+   <literal>_CI</literal> all of these are equal, and voiced letters such as
+   <literal>&#x304C;</literal> and <literal>&#x304B;</literal> with
+   <literal>_AI</literal>, too.  <literal>LIKE</literal> and the functions that
+   search in strings compare letter by letter, so there a length mark is only equal
+   to a length mark.  In the long form of the name, the Japanese sorts have
+   <literal>HY</literal> instead of <literal>HN</literal>.
+  </para>
+
+  <para>
+   These sorts aren't supported and raise an error: the ones of the Unicode
+   Collation Algorithm with <literal>ROOT</literal> or <literal>ORAROOT</literal>
+   in their names, <literal>UCA1210_JAPANESE_IVS</literal>, and orders by the code
+   of another character set, such as <literal>EBCDIC</literal>.
   </para>
 
   <para>
@@ -1003,12 +1086,17 @@ CREATE INDEX emp_name_german ON emp (NLSSORT(name, 'NLS_SORT=GERMAN'));
    <function>sys._ora_sort_key</function> with the number of the sort, so that it
    keeps this order even if the sort changes in another release.  This number also
    stands for the version of the table, and a changed sort gets another one, which
-   the release notes name.  This query shows the indexes with their numbers, and
-   those with a former number have to be made again:
+   the release notes name.  Indexes with a former number raise an error when a row
+   is inserted, until <command>REINDEX</command> builds them again and gives them
+   the new number; a dump can be restored without that.  This query shows the
+   indexes with their numbers:
 <programlisting>
 SELECT indexrelid::regclass, pg_get_indexdef(indexrelid)
   FROM pg_index WHERE pg_get_indexdef(indexrelid) LIKE '%_ora_sort_key(%';
 </programlisting>
+   Other results of <function>NLSSORT</function> that are stored, such as those in
+   a table, in a generated column or in the bounds of partitions, have to be
+   computed again.
   </para>
 
   <para>
@@ -1135,17 +1223,39 @@ SELECT * FROM emp WHERE name = 'm&#252;ller' OR name LIKE 'mei%';
    <listitem>
     <para>
      The setting applies to the queries of a session, and to those of views and of
-     functions in SQL and <application>PL/iSQL</application> that it uses.  It
+     functions in SQL, <application>PL/iSQL</application> and
+     <application>PL/pgSQL</application> that it uses.  It
      doesn't apply to constraints, foreign keys, partitions, the expressions and
      conditions of indexes, generated columns, materialized views,
      conditions of policies for row-level security, and views with
      <literal>security_barrier</literal>, as their results must not depend on the
-     session.  A function that such a condition calls does follow the session;
-     use <literal>SET nls_comp = binary</literal> in its definition if that
-     matters.  Queries of extensions and of other procedural languages are
+     session.  Queries of extensions and of other procedural languages, such as
+     <application>PL/Perl</application>, <application>PL/Python</application> and
+     <application>PL/Tcl</application>, are
      binary, too, as are the keys of associative arrays and the operators of
      <productname>PostgreSQL</productname> for regular expressions, and
      <literal>ILIKE</literal>.
+    </para>
+   </listitem>
+   <listitem>
+    <para>
+     A function that compares strings follows the session that calls it, also if
+     it is <literal>DETERMINISTIC</literal> or <literal>IMMUTABLE</literal> and
+     belongs to an index, a constraint or a generated column.  Its result then
+     depends on the session that inserts a row, or that makes the index with
+     <command>CREATE INDEX</command>, <command>REINDEX</command> or a restore, and
+     an index can miss rows for other sessions.  Give such a function a setting of
+     its own:
+<programlisting>
+ALTER FUNCTION is_active(varchar2) SET nls_comp = binary;
+</programlisting>
+     This belongs to the definition of the function, so each session, and also a
+     restore, gets the same results and the same index.  Indexes that exist
+     already must be built again with <command>REINDEX</command> after it.  For a
+     linguistic comparison that doesn't depend on the session, use
+     <literal>SET nls_comp = linguistic</literal> together with
+     <literal>SET nls_sort</literal>, or <function>NLSSORT</function> with the name
+     of a sort.
     </para>
    </listitem>
    <listitem>
@@ -1216,7 +1326,8 @@ CREATE INDEX emp_name_ci ON emp (NLSSORT(name, 'NLS_SORT=BINARY_CI'));
    <listitem>
     <para>
      Ideographs and the letters of Hangul are in the order of their codes in
-     ranges.  In databases with an encoding of several bytes other than
+     ranges, also if <literal>NLS_SORT</literal> has an order for them.  In
+     databases with an encoding of several bytes other than
      <literal>UTF8</literal>, only <acronym>ASCII</acronym> characters follow
      <literal>NLS_SORT</literal>.
     </para>

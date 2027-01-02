@@ -4370,7 +4370,10 @@ build_pertrans_for_aggref(AggStatePerTrans pertrans,
 			 * single input, since the aggregate's ORDER BY may list the same
 			 * argument more than once with different sort operators.  In Oracle
 			 * mode the only column can also be the key of a string, which is
-			 * another input than the string, see ora_distinct_aggref().
+			 * another input than the string, see ora_distinct_aggref().  The
+			 * planner never expects sorted input for such a key, see
+			 * distinct_on_non_argument(), as the check for that only looks at
+			 * the first argument.
 			 */
 			pertrans->uniqslot =
 				ExecInitExtraTupleSlot(estate, pertrans->sortdesc,

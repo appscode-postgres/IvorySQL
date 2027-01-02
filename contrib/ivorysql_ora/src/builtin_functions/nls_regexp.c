@@ -5,8 +5,9 @@
  *
  * In REGEXP_LIKE and the like, NLS_SORT decides which letters are equal, if it
  * ends in _CI or _AI, and with each value other than BINARY which characters a
- * range such as [a-c] contains, and in which order its ends must be.  The engine for regular expressions asks for
- * these characters when it compiles a pattern, see regc_locale.c.
+ * range such as [a-c] contains, and in which order its ends must be.  The engine
+ * for regular expressions asks for these characters when it compiles a pattern,
+ * see regc_locale.c.
  *
  * Copyright (c) 2026, PostgreSQL Global Development Group
  *
@@ -27,10 +28,11 @@
 #include "nls_sort.h"
 
 /*
- * The characters that a sort orders here: those of the alphabets, and the wide
- * forms of ASCII.  Others, such as ideographs, are ordered by their codes.
+ * The characters that a sort orders here: those of the alphabets, Hiragana
+ * and Katakana, and the wide forms of ASCII.  Others, such as ideographs, are
+ * ordered by their codes.
  */
-#define LAST_ALPHABETIC		0x2FFF
+#define LAST_ALPHABETIC		0x33FF
 #define FIRST_WIDE			0xFF00
 #define LAST_WIDE			0xFFEF
 
