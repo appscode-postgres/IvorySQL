@@ -984,7 +984,11 @@ ALTER SESSION SET NLS_SORT = BINARY;
 CREATE INDEX emp_name_german ON emp (NLSSORT(name, 'NLS_SORT=GERMAN'));
 </programlisting>
    Sessions with <literal>NLS_SORT = GERMAN</literal> use it for
-   <literal>ORDER BY name</literal>.
+   <literal>ORDER BY name</literal>.  For <function>NLSSORT</function>, blanks at
+   the end of a <type>CHAR</type> don't count, also with <literal>BINARY</literal>
+   and in a literal such as <literal>'a  '</literal>.  In a
+   <type>VARCHAR2</type> and in expressions of <application>PL/iSQL</application>
+   they count.
    The definition of the index then has a function
    <function>sys._ora_sort_key</function> with the number of the sort, so that it
    keeps this order even if the sort changes in another release.  This number also
@@ -994,6 +998,29 @@ CREATE INDEX emp_name_german ON emp (NLSSORT(name, 'NLS_SORT=GERMAN'));
 <programlisting>
 SELECT indexrelid::regclass, pg_get_indexdef(indexrelid)
   FROM pg_index WHERE pg_get_indexdef(indexrelid) LIKE '%_ora_sort_key(%';
+</programlisting>
+  </para>
+
+  <para>
+   After an upgrade from an earlier version: an index on
+   <function>NLSSORT</function> of a <type>CHAR</type> column that was created
+   before this version has keys with the blanks at the end of the strings.  Queries
+   don't use it any more, so drop it and create it again with its original
+   statement; <command>REINDEX</command> isn't enough.  This query finds such
+   indexes:
+<programlisting>
+SELECT DISTINCT f.objid::regclass AS index, a.attrelid::regclass AS table,
+       a.attname AS column
+  FROM pg_depend f
+  JOIN pg_depend c ON c.classid = f.classid AND c.objid = f.objid
+  JOIN pg_attribute a ON a.attrelid = c.refobjid AND a.attnum = c.refobjsubid
+ WHERE f.classid = 'pg_class'::regclass AND f.refclassid = 'pg_proc'::regclass
+   AND f.refobjid IN ('sys._ora_sort_key(text, integer)'::regprocedure,
+                      'sys.nlssort(text)'::regprocedure,
+                      'sys.nlssort(text, text)'::regprocedure)
+   AND c.refclassid = 'pg_class'::regclass
+   AND a.atttypid IN ('sys.oracharchar'::regtype, 'sys.oracharbyte'::regtype,
+                      'bpchar'::regtype);
 </programlisting>
   </para>
 

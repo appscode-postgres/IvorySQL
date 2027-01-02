@@ -24,6 +24,29 @@ SELECT NLSSORT(CAST('ab' AS char(5)), 'NLS_SORT=GERMAN') AS c, NLSSORT(CAST(' ' 
 SELECT NLSSORT(CAST('ab' AS char(5))) AS c, NLSSORT(CAST('ab' AS char(5)), 'NLS_SORT=BINARY') AS c2, NLSSORT(12) AS n,
   NLSSORT(1.5, 'NLS_SORT=GERMAN') AS n2, NLSSORT(DATE '2020-01-02', 'NLS_SORT=GERMAN') = NLSSORT(TO_CHAR(DATE '2020-01-02'), 'NLS_SORT=GERMAN') AS d FROM dual;
 
+-- a literal is a CHAR, for each sort
+SELECT s AS sort, CASE WHEN NLSSORT('ab  ', 'NLS_SORT=' || s) = NLSSORT('ab', 'NLS_SORT=' || s) THEN 1 END AS literal,
+  CASE WHEN NLSSORT(CAST('ab  ' AS char(5)), 'NLS_SORT=' || s) = NLSSORT('ab', 'NLS_SORT=' || s) THEN 1 END AS c,
+  CASE WHEN NLSSORT(CAST('ab  ' AS varchar2(5)), 'NLS_SORT=' || s) = NLSSORT('ab', 'NLS_SORT=' || s) THEN 1 END AS v,
+  CASE WHEN NLSSORT('a b', 'NLS_SORT=' || s) = NLSSORT('ab', 'NLS_SORT=' || s) THEN 1 END AS inside,
+  CASE WHEN NLSSORT(' ', 'NLS_SORT=' || s) = NLSSORT('   ', 'NLS_SORT=' || s) THEN 1 END AS blanks
+  FROM unnest(ARRAY['GERMAN', 'BINARY_CI', 'GENERIC_M', 'BINARY']) s;
+SELECT NLSSORT('ab  ') AS one, NLSSORT('ab  ', 'NLS_SORT=BINARY') AS two, NLSSORT('ab  ', 'NLS_SORT=GERMAN') AS three FROM dual;
+-- in PL/iSQL the blanks count, except in the statements of SQL
+DECLARE
+  c char(5) := 'ab';
+  v varchar2(5) := 'ab';
+  k raw(100);
+  n int;
+BEGIN
+  IF NLSSORT(c, 'NLS_SORT=GERMAN') = NLSSORT(v, 'NLS_SORT=GERMAN') THEN RAISE INFO 'the same'; ELSE RAISE INFO 'different'; END IF;
+  k := NLSSORT(c, 'NLS_SORT=BINARY');
+  RAISE INFO '%', k;
+  SELECT COUNT(*) INTO n FROM dual WHERE NLSSORT(c, 'NLS_SORT=GERMAN') = NLSSORT(v, 'NLS_SORT=GERMAN');
+  RAISE INFO '%', n;
+END;
+/
+
 -- ORDER BY has the same order with a key and in place, where the operators do it
 CREATE FUNCTION regress_blank_cb(s char) RETURN char IS BEGIN RETURN s; END;
 /

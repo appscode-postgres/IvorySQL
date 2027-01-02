@@ -622,7 +622,7 @@ ora_nlssort(PG_FUNCTION_ARGS)
 						   "V$NLS_VALID_VALUES"),
 				 errhint("Use COLLATE in ORDER BY for the order of another language.")));
 
-	str = text_to_cstring(PG_GETARG_TEXT_PP(0));
+	str = text_to_cstring(string_arg(fcinfo));
 
 	/* Oracle adds a zero byte */
 	len = strlen(str) + 1;
